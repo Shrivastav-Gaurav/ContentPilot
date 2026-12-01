@@ -5,6 +5,7 @@ leaves commit to the caller, so a whole run is one transaction.
 """
 import json
 import os
+import re
 import time
 from contextlib import contextmanager
 from datetime import datetime
@@ -452,11 +453,62 @@ def postpilot_idea(conn, source_id: int) -> tuple[str, bool]:
     return text[:POSTPILOT_IDEA_MAX - 1].rstrip() + "…", True
 
 
+POSTPILOT_SOURCE_TEXT_MAX = 3000   # LinkedIn's own post limit; carried in the link's #fragment, which never reaches a server
+
+_MD_IMAGE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
+_MD_LINK = re.compile(r"\[([^\]]*)\]\([^)]*\)")
+
+
+def extract_post_body(raw_text: str | None, fetch_status: str | None = None) -> str:
+    """The author's own words from a stored LinkedIn page (Jina markdown): what follows the 'Report this post'
+    menu, up to the reactions/Like bar, with links reduced to their text. A manually pasted post is returned
+    as pasted. Empty string when the body can't be found (never the page chrome or comments)."""
+    t = raw_text or ""
+    i = t.find("Report this post")
+    if i < 0:
+        return t.strip() if fetch_status == "manual" else ""
+    nl = t.find("\n", i)
+    body = t[nl + 1:] if nl >= 0 else ""
+    j = body.find("public_post_social-actions")          # reactions / comments counts line
+    if j >= 0:
+        k = body.rfind("\n\n", 0, j)
+        body = body[:k] if k >= 0 else body[:j]
+    for end in ("[Like](", "Sign in to view more content", "More Relevant Posts"):
+        j = body.find(end)
+        if j >= 0:
+            body = body[:j]
+    body = _MD_IMAGE.sub("", body)
+    body = _MD_LINK.sub(lambda m: m.group(1), body)
+    return re.sub(r"\n{3,}", "\n\n", body).strip()
+
+
+def postpilot_source(conn, source_id: int) -> dict | None:
+    """The original post for PostPilot's Influencer source: author, LinkedIn URL and body (cut to
+    POSTPILOT_SOURCE_TEXT_MAX). None when no body was captured."""
+    row = conn.execute(
+        "SELECT s.canonical_url, s.raw_text, s.fetch_status, a.name AS author FROM sources s "
+        "LEFT JOIN authors a ON a.id = s.author_id WHERE s.id = ?", (source_id,)).fetchone()
+    if row is None:
+        return None
+    text = extract_post_body(row["raw_text"], row["fetch_status"])
+    if not text:
+        return None
+    if len(text) > POSTPILOT_SOURCE_TEXT_MAX:
+        text = text[:POSTPILOT_SOURCE_TEXT_MAX - 1].rstrip() + "…"
+    return {"name": (row["author"] or "").strip(), "url": row["canonical_url"], "text": text}
+
+
 def postpilot_link(conn, source_id: int) -> tuple[str, bool]:
-    """(PostPilot URL that pre-fills 'What to post about?', was_shortened). The text is URL-encoded."""
+    """(PostPilot URL that pre-fills 'What to post about?', was_shortened). The idea text is URL-encoded.
+    When the post body was captured, it rides in the #fragment as src=<json> (author, url, text) so
+    PostPilot can fill its Influencer source; a fragment is not sent to the server, so length is no issue."""
     from urllib.parse import quote
     idea, cut = postpilot_idea(conn, source_id)
-    return f"{config.postpilot_ui_url()}/?tab=approvals&idea={quote(idea, safe='')}" + ("&cut=1" if cut else ""), cut
+    url = f"{config.postpilot_ui_url()}/?tab=approvals&idea={quote(idea, safe='')}" + ("&cut=1" if cut else "")
+    src = postpilot_source(conn, source_id)
+    if src:
+        url += "#src=" + quote(json.dumps(src, ensure_ascii=False), safe="")
+    return url, cut
 
 
 def send_to_postpilot(conn, source_id: int, now: int | None = None) -> dict:

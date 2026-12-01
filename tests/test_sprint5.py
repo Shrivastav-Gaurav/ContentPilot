@@ -2,6 +2,7 @@
 
 Temp database (see conftest), fake mail sender, no network, no LLM.
 """
+import json
 import sqlite3
 from datetime import datetime
 
@@ -382,3 +383,35 @@ def test_sprint5_test_post_script_creates_and_removes(conn):
     assert len(service.list_decide(conn, FRI)) == 1
     assert t.remove(conn) and not t.remove(conn)
     assert conn.execute("SELECT COUNT(*) FROM sources").fetchone()[0] == 0
+
+
+RAW_PAGE = (
+    "Title: T\n\nMarkdown Content:\nAgree & Join LinkedIn\n\n[Sign in](https://www.linkedin.com/login)\n\n"
+    "# Rachel Dowling\u2019s Post\n\n[Rachel Dowling](https://www.linkedin.com/in/r) 2w \n\n"
+    "*   [Report this post](https://www.linkedin.com/uas/login?x=1)\n\n"
+    "RICE is obsolete. See [Oleg](https://uk.linkedin.com/in/o) for more.\n\nSecond paragraph.\n\n"
+    "[![Image 3](https://img) 127](https://www.linkedin.com/signup?trk=public_post_social-actions-reactions)"
+    "[45 Comments](https://x)\n\n[Like](https://x?trk=public_post_like-cta)\n\n"
+    "[Fernanda](https://x) 2w\n\nA comment that must not be included.")
+
+
+def test_extract_post_body_keeps_only_the_authors_words():
+    body = service.extract_post_body(RAW_PAGE)
+    assert body == "RICE is obsolete. See Oleg for more.\n\nSecond paragraph."
+    assert service.extract_post_body("no marker here") == ""
+    assert service.extract_post_body("pasted by me", "manual") == "pasted by me"
+
+
+def test_postpilot_link_carries_author_url_and_body_in_the_fragment(conn):
+    from urllib.parse import unquote, urlparse
+    add_post(conn, 1, "post_idea", due=FRI + DAY, publisher="Rachel Dowling")
+    conn.execute("UPDATE sources SET raw_text = ? WHERE id = 1", (RAW_PAGE,))
+    url, _ = service.postpilot_link(conn, 1)
+    frag = urlparse(url).fragment
+    assert frag.startswith("src=")
+    src = json.loads(unquote(frag[4:]))
+    assert src == {"name": "Rachel Dowling", "url": "https://li/1",
+                   "text": "RICE is obsolete. See Oleg for more.\n\nSecond paragraph."}
+    assert "idea=" in url.split("#")[0]
+    add_post(conn, 2, "post_idea", due=FRI + DAY)                      # nothing captured: no fragment
+    assert "#" not in service.postpilot_link(conn, 2)[0]
