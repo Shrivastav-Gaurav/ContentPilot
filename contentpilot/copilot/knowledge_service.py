@@ -490,7 +490,7 @@ def create_export(conn, now: int | None = None) -> dict:
     n = (conn.execute("SELECT COALESCE(MAX(id), 0) FROM knowledge_exports").fetchone()[0] or 0) + 1
     export_id = f"EX-{n:04d}"
     text = kn.build_export(export_id, doc.rev, [doc.sections[t] for t in touched_ids], section_topics(conn), posts, names,
-                          cap=config.export_post_chars())
+                          cap=config.export_post_chars(), today=datetime.fromtimestamp(now, timezone.utc).date())
     conn.execute(
         "INSERT INTO knowledge_exports (export_id, post_ids, section_hashes, base_rev, created_at) VALUES (?, ?, ?, ?, ?)",
         (export_id, json.dumps([p.id for p in posts]),
@@ -537,7 +537,7 @@ class ImportPreview:
 def _evaluate(conn, text: str, now: int) -> tuple[ImportPreview, kn.Doc | None, kn.Doc | None, dict | None]:
     pv = ImportPreview()
     try:
-        returned = kn.parse(text)
+        returned = kn.parse(text, today=datetime.fromtimestamp(now, timezone.utc).date())
     except kn.FormatError as exc:
         pv.reasons = ["The file's markers are missing or malformed:"] + exc.errors[:25]
         return pv, None, None, None

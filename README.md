@@ -95,8 +95,13 @@ One running Markdown document, one section per topic, enriched from the posts yo
 
 The file format (`<!-- cp-doc rev=N export=EX-n -->`, `<!-- section:ID -->`, `[P123]` citations, a source count and
 newest source date on every bullet) is documented in `contentpilot/copilot/knowledge.py` and checked on import.
-"May be outdated" on time-sensitive points is computed by the app (newest source older than 90 days; setting
-`knowledge.outdated_days`), never taken from the model.
+A bullet's tag may carry a third part, `(single source, 2024-12-19, verified 2026-12-02) [P110]`: when Claude checked
+the claim on the web it adds `verified <today>` and leaves the source date alone (the export tells it today's date and
+not to add `verified` for claims it did not check). Older bullets without it stay valid; a verified date in the future
+is rejected on import.
+"May be outdated" on time-sensitive points is computed by the app from the later of the source date and the verified
+date (older than 90 days; setting `knowledge.outdated_days`), never taken from the model. The page shows
+"verified 2026-12-02" next to the tag.
 
 Every list page (Inbox, Jobs, Knowledge pending batch) has the same **Sort by** (newest saved is the default) and
 **Saved within** controls. "Saved" is `sources.saved_at`, the time the post was ingested, or `fetched_at` for older
