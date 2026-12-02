@@ -252,6 +252,63 @@ _MIGRATIONS = {
             PRIMARY KEY (kind, day)
         );
     """,
+    10: """
+        -- Sprint 6a: the knowledge document. One current document, topics with permanent ids,
+        -- the batch of posts waiting to go into it, and a record of every export and replaced document.
+        CREATE TABLE knowledge_topics (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            sort_order INTEGER,
+            is_system INTEGER NOT NULL DEFAULT 0,
+            merged_into INTEGER REFERENCES knowledge_topics(id),
+            created_at INTEGER
+        );
+        -- Unsorted is permanent (id 1). It never has a section in the document.
+        INSERT INTO knowledge_topics (id, name, sort_order, is_system, created_at) VALUES (1, 'Unsorted', -1, 1, 0);
+
+        CREATE TABLE knowledge_doc (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            text TEXT NOT NULL,
+            revision INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE knowledge_backups (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            revision INTEGER NOT NULL,          -- revision of the replaced document
+            text TEXT NOT NULL,
+            reason TEXT,
+            replaced_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE knowledge_items (
+            source_id INTEGER PRIMARY KEY REFERENCES sources(id),
+            state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'incorporated', 'excluded')),
+            incorporated_in_rev INTEGER,
+            exclusion_reason TEXT,
+            override INTEGER NOT NULL DEFAULT 0,  -- 1: include even if the relevance check rejected it
+            added_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX idx_knowledge_items_state ON knowledge_items(state);
+
+        CREATE TABLE knowledge_item_topics (
+            source_id INTEGER NOT NULL REFERENCES knowledge_items(source_id) ON DELETE CASCADE,
+            topic_id INTEGER NOT NULL REFERENCES knowledge_topics(id),
+            PRIMARY KEY (source_id, topic_id)
+        );
+
+        CREATE TABLE knowledge_exports (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            export_id TEXT NOT NULL UNIQUE,
+            post_ids TEXT NOT NULL,             -- JSON list of source ids included
+            section_hashes TEXT NOT NULL,       -- JSON {topic id: hash of that section when exported}
+            base_rev INTEGER NOT NULL,
+            created_at INTEGER NOT NULL,
+            applied_at INTEGER,
+            applied_rev INTEGER
+        );
+    """,
 }
 
 

@@ -298,8 +298,8 @@ def mark_apply_pack_copied(conn, source_id: int, now: int | None = None) -> None
 def list_inbox(conn, now: int | None = None, post_type: str | None = None) -> list[dict]:
     now = _now(now)
     sql = (
-        "SELECT ps.*, s.canonical_url, s.title, s.published_at, a.name AS publisher, "
-        "jt.user_status, jt.note AS job_note "
+        "SELECT ps.*, s.canonical_url, s.title, s.published_at, COALESCE(s.saved_at, s.fetched_at) AS saved_ts, "
+        "a.name AS publisher, jt.user_status, jt.note AS job_note "
         "FROM post_state ps JOIN sources s ON s.id = ps.source_id "
         "LEFT JOIN authors a ON a.id = s.author_id LEFT JOIN job_tracking jt ON jt.source_id = s.id "
         "WHERE ps.status = 'open' AND (ps.snoozed_until IS NULL OR ps.snoozed_until <= ?)"
@@ -869,8 +869,8 @@ def list_jobs(conn, resume_hash: str | None, now: int | None = None) -> list[dic
     max_age = {**rules.DEFAULT_RULES, **load_rules(conn)}["job_rank_max_age"]
     rows = conn.execute(
         "SELECT ps.source_id, ps.status, ps.summary, ps.role_title, ps.suggested_action, ps.due_at, ps.snoozed_until, "
-        "s.title, s.canonical_url, s.published_at, a.name AS publisher, "
-        "COALESCE(jt.user_status, 'not_started') AS user_status, jt.note AS job_note, jt.deferred_until, "
+        "s.title, s.canonical_url, s.published_at, COALESCE(s.saved_at, s.fetched_at) AS saved_ts, "
+        "a.name AS publisher, COALESCE(jt.user_status, 'not_started') AS user_status, jt.note AS job_note, jt.deferred_until, "
         "jt.pack_copied_at, EXISTS (SELECT 1 FROM actions ac WHERE ac.source_id = ps.source_id "
         "AND ac.action = 'shortlist' AND ac.undone_at IS NULL) AS shortlisted "
         "FROM post_state ps JOIN sources s ON s.id = ps.source_id LEFT JOIN authors a ON a.id = s.author_id "
