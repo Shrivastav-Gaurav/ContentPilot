@@ -484,13 +484,12 @@ def record_export(conn, export_id: str, post_ids: list[int], hashes: dict[int, s
         (export_id, json.dumps(sorted(post_ids)), json.dumps({str(t): h for t, h in hashes.items()}), base_rev, now, kind))
 
 
-def create_export(conn, now: int | None = None, *, cap: int | None = None, kind: str = "export") -> dict:
-    """Build the .md for Claude from the pending batch and record it. Changes nothing else (posts stay pending).
-
-    The bulk run calls this with cap=POST_CHAR_CAP and kind='bulk' and uses the posts and sections it returns."""
+def plan_export(conn, now: int | None = None, only_ids: set[int] | None = None) -> dict:
+    """What an update path would send: the document, the pending batch as ExportPost objects (duplicates marked,
+    forced ones flagged), the sections they touch and those sections' hashes. Read-only."""
     now = _now(now)
     doc = get_doc(conn, now)
-    batch = pending_batch(conn)
+    batch = [r for r in pending_batch(conn) if only_ids is None or r["source_id"] in only_ids]
     if not batch:
         raise ValueError("Nothing is pending with a topic. Add posts to Knowledge (and give Unsorted ones a topic) first.")
     order = {tid: i for i, (tid, _) in enumerate(section_topics(conn))}
@@ -508,14 +507,22 @@ def create_export(conn, now: int | None = None, *, cap: int | None = None, kind:
                                    r["canonical_url"], topics, text, duplicate_of=None if dup == sid else dup,
                                    forced=bool(r["override"])))
     touched_ids = sorted({t for p in posts for t in p.topic_ids}, key=lambda t: order[t])
+    return {"doc": doc, "posts": posts, "touched": touched_ids, "names": names,
+            "hashes": {t: doc.sections[t].hash() for t in touched_ids},
+            "today": datetime.fromtimestamp(now, timezone.utc).date()}
+
+
+def create_export(conn, now: int | None = None, *, cap: int | None = None, kind: str = "export") -> dict:
+    """Build the .md for Claude from the pending batch and record it. Changes nothing else (posts stay pending)."""
+    now = _now(now)
+    plan = plan_export(conn, now)
+    doc, posts, touched_ids, names = plan["doc"], plan["posts"], plan["touched"], plan["names"]
     export_id = _next_export_id(conn)
-    today = datetime.fromtimestamp(now, timezone.utc).date()
     text = kn.build_export(export_id, doc.rev, [doc.sections[t] for t in touched_ids], section_topics(conn), posts, names,
-                          cap=cap or config.export_post_chars(), today=today)
-    record_export(conn, export_id, [p.id for p in posts], {t: doc.sections[t].hash() for t in touched_ids}, doc.rev, now, kind)
+                          cap=cap or config.export_post_chars(), today=plan["today"])
+    record_export(conn, export_id, [p.id for p in posts], plan["hashes"], doc.rev, now, kind)
     return {"export_id": export_id, "text": text, "post_ids": [p.id for p in posts], "sections": touched_ids,
-            "base_rev": doc.rev, "filename": f"contentpilot-export-{export_id}.md", "posts": posts, "names": names,
-            "today": today}
+            "base_rev": doc.rev, "filename": f"contentpilot-export-{export_id}.md"}
 
 
 def list_exports(conn, limit: int = 10) -> list[dict]:
