@@ -668,19 +668,24 @@ def apply_import(conn, text: str, *, confirmed: bool, allow_partial: bool = Fals
         raise
 
 
-def requeue_orphans(conn, doc: kn.Doc, now: int) -> list[int]:
-    """Items marked 'incorporated' whose post the document neither cites nor lists in a removed or excluded note
-    go back to pending: they are in neither the document nor the pending batch. Returns their post ids.
-    Catches what restoring twice in a row leaves behind (the revision stamps no longer match)."""
+def find_orphans(conn, doc: kn.Doc) -> list[int]:
+    """Post ids marked 'incorporated' that the document neither cites nor lists in a removed or excluded note:
+    they are in neither the document nor the pending batch. Read-only."""
     known: set[int] = set()
     for sec in doc.sections.values():
         known |= sec.cited() | sec.removed_ids() | sec.excluded_ids()
-    ids = [r["source_id"] for r in conn.execute("SELECT source_id FROM knowledge_items WHERE state = 'incorporated'")
-           if r["source_id"] not in known]
+    return sorted(r["source_id"] for r in conn.execute("SELECT source_id FROM knowledge_items WHERE state = 'incorporated'")
+                  if r["source_id"] not in known)
+
+
+def requeue_orphans(conn, doc: kn.Doc, now: int) -> list[int]:
+    """Put those posts back to pending. Catches what restoring twice in a row leaves behind (the revision
+    stamps no longer match). Returns their post ids."""
+    ids = find_orphans(conn, doc)
     for sid in ids:
         conn.execute("UPDATE knowledge_items SET state = 'pending', incorporated_in_rev = NULL, updated_at = ? "
                      "WHERE source_id = ?", (now, sid))
-    return sorted(ids)
+    return ids
 
 
 def restore_previous(conn, now: int | None = None) -> dict:

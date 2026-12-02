@@ -77,3 +77,24 @@ def test_migrate_script_backs_up_first_and_is_rerunnable(conn, tmp_path, monkeyp
     again = capsys.readouterr().out
     assert "Prep posts brought in: 0" in again and "appendix lines added: 0" in again
     assert len(os.listdir(tmp_path / "bk")) >= 1                                       # a backup is written before every run
+
+
+def test_repair_script_dry_run_lists_apply_fixes_and_a_second_run_changes_nothing(conn, tmp_path, monkeypatch, capsys):
+    from scripts import v3_knowledge_repair as repair
+    sample.load(conn, tag=True, now=NOW)
+    conn.execute("UPDATE knowledge_items SET state = 'incorporated', incorporated_in_rev = 1 WHERE source_id IN (1, 2)")
+    conn.commit()
+    monkeypatch.setattr("sys.argv", ["repair"])
+    repair.main()                                                                       # default: dry run
+    out = capsys.readouterr().out
+    assert "Would put back to pending: 2" in out and "nothing changed" in out
+    assert ks.get_item(conn, 1)["state"] == "incorporated"
+
+    saved = []
+    monkeypatch.setattr(repair, "backup", lambda *a, **k: (saved.append(a) or (str(tmp_path / "b.db"), [])))
+    monkeypatch.setattr("sys.argv", ["repair", "--apply", "--backup-dir", str(tmp_path)])
+    repair.main()
+    assert len(saved) == 1 and "Done: 2" in capsys.readouterr().out
+    assert ks.get_item(conn, 1)["state"] == "pending" and ks.get_item(conn, 2)["state"] == "pending"
+    repair.main()                                                                       # second run: nothing to do, no backup
+    assert "Nothing to do" in capsys.readouterr().out and len(saved) == 1
