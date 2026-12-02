@@ -364,7 +364,7 @@ def override_excluded(conn, source_id: int, now: int | None = None) -> None:
     if item is None or item["state"] != "excluded":
         raise ValueError("this post is not excluded")
     conn.execute("UPDATE knowledge_items SET state = 'pending', override = 1, exclusion_reason = NULL, "
-                 "updated_at = ? WHERE source_id = ?", (_now(now), source_id))
+                 "excluded_in_rev = NULL, updated_at = ? WHERE source_id = ?", (_now(now), source_id))
 
 
 def can_undo(conn, source_id: int) -> bool:
@@ -588,8 +588,8 @@ def _mark_items(conn, pv: ImportPreview, returned: kn.Doc, new_doc: kn.Doc, now:
             service.record_action(conn, pid, INCORPORATED_ACTION, destination=f"Knowledge document revision {new_doc.rev}", now=now)
             done += 1
         elif pid in excluded:
-            conn.execute("UPDATE knowledge_items SET state = 'excluded', exclusion_reason = ?, override = 0, updated_at = ? "
-                         "WHERE source_id = ?", (excluded[pid], now, pid))
+            conn.execute("UPDATE knowledge_items SET state = 'excluded', exclusion_reason = ?, override = 0, "
+                         "excluded_in_rev = ?, updated_at = ? WHERE source_id = ?", (excluded[pid], new_doc.rev, now, pid))
             service.record_action(conn, pid, EXCLUDED_ACTION, destination=excluded[pid], now=now)
             out += 1
     return {"incorporated": done, "excluded": out}
@@ -655,6 +655,10 @@ def restore_previous(conn, now: int | None = None) -> dict:
         _store_doc(conn, restored, now)
         reverted = conn.execute("UPDATE knowledge_items SET state = 'pending', incorporated_in_rev = NULL, updated_at = ? "
                                 "WHERE state = 'incorporated' AND incorporated_in_rev = ?", (now, current.rev)).rowcount
+        # posts the undone update left out come back too; posts you excluded another way (no excluded_in_rev) do not
+        reverted += conn.execute("UPDATE knowledge_items SET state = 'pending', excluded_in_rev = NULL, "
+                                 "exclusion_reason = NULL, updated_at = ? WHERE state = 'excluded' AND excluded_in_rev = ?",
+                                 (now, current.rev)).rowcount
         conn.execute("DELETE FROM knowledge_backups WHERE id = ?", (row["id"],))
         conn.execute("RELEASE knowledge_restore")
         return {"revision": restored.rev, "restored_from": row["revision"], "posts_back_to_pending": reverted}

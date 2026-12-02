@@ -585,3 +585,44 @@ def test_home_counts_show_the_pending_batch(conn):
     add(conn, 1, [tid(conn, INC)])
     add(conn, 2, llm=TagLLM(topics=()))
     assert service.home_counts(conn, NOW)["knowledge_pending"] == 1
+
+
+def test_restore_previous_puts_back_posts_the_undone_import_excluded(conn):
+    inc = tid(conn, INC)
+    add(conn, 1, [inc])
+    add(conn, 2, [inc])
+    add(conn, 3, [inc])
+    conn.execute("UPDATE knowledge_items SET state = 'excluded', exclusion_reason = 'older import' WHERE source_id = 3")
+    ex = ks.create_export(conn, NOW)
+    sec = ks.get_doc(conn).sections[inc]
+    sec.parts["Established"].append(b("Kept one", [1]))
+    sec.excluded.append((2, "promotion"))
+    ks.apply_import(conn, kn.Doc(0, ex["export_id"], {inc: sec}).render(), confirmed=True, now=NOW + 1)
+    conn.commit()
+    item = ks.get_item(conn, 2)
+    assert item["state"] == "excluded" and item["excluded_in_rev"] == 1
+    assert ks.get_item(conn, 3)["excluded_in_rev"] is None                              # excluded another way
+
+    res = ks.restore_previous(conn, NOW + 2)
+    conn.commit()
+    assert res["posts_back_to_pending"] == 2                                            # P1 (incorporated) and P2 (excluded)
+    back = ks.get_item(conn, 2)
+    assert back["state"] == "pending" and back["excluded_in_rev"] is None and back["exclusion_reason"] is None
+    assert ks.get_item(conn, 1)["state"] == "pending"
+    assert ks.get_item(conn, 3)["state"] == "excluded"                                  # not touched
+    assert "<!-- excluded [P2]" not in ks._doc_row(conn)["text"]
+    with pytest.raises(ValueError, match="no earlier version"):                         # a second restore is refused
+        ks.restore_previous(conn, NOW + 3)
+    assert ks.get_item(conn, 2)["state"] == "pending"
+    assert sorted(p["source_id"] for p in ks.pending_batch(conn)) == [1, 2]            # exportable again
+
+
+def test_override_clears_the_excluded_marker_revision(conn):
+    inc = tid(conn, INC)
+    add(conn, 1, [inc])
+    ex = ks.create_export(conn, NOW)
+    sec = ks.get_doc(conn).sections[inc]
+    sec.excluded.append((1, "promotion"))
+    ks.apply_import(conn, kn.Doc(0, ex["export_id"], {inc: sec}).render(), confirmed=True, now=NOW + 1)
+    ks.override_excluded(conn, 1, NOW + 2)
+    assert ks.get_item(conn, 1)["excluded_in_rev"] is None

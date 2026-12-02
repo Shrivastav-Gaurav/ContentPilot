@@ -309,6 +309,10 @@ _MIGRATIONS = {
             applied_rev INTEGER
         );
     """,
+    11: """
+        -- Restore previous must put back the posts an import excluded: remember which revision excluded them.
+        ALTER TABLE knowledge_items ADD COLUMN excluded_in_rev INTEGER;
+    """,
 }
 
 
