@@ -172,10 +172,10 @@ def test_share_add_requires_same_origin_and_tailnet_user(client, calls):
     assert calls["fetch"] == []
 
     r = client.post("/share", data=form, headers={**origin, "Tailscale-User-Login": "me@example.com"})
-    assert r.status_code == 200 and "Added - open Inbox" in r.text and "href='/Inbox'" in r.text
+    assert r.status_code == 200 and "Added to Inbox" in r.text and "Add to Knowledge now" in r.text and "href='/Inbox?post=" in r.text
     r = client.post("/share", data=form, headers={**origin, "Tailscale-User-Login": "me@example.com"})
-    assert "Already in ContentPilot" in r.text
+    assert "Already saved" in r.text
 
     blocked = client.post("/share", data={"url": "https://www.linkedin.com/posts/blocked-1"},
                           headers={"X-Ingest-Token": TOKEN})                                    # token also works
-    assert "didn't let ContentPilot read" in blocked.text
+    assert "could not read that post" in blocked.text and "Paste the text" in blocked.text

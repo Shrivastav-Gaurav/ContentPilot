@@ -1102,6 +1102,56 @@ def ingest_urls(conn, urls: list[str], intent: str | None = None, fetch: Callabl
     return results
 
 
+PASTE_MIN_CHARS = 20
+
+
+def save_blocked_stub(conn, url: str, title: str | None = None, now: int | None = None) -> int:
+    """A post whose text could not be fetched (login wall): keep the link with fetch status 'blocked' so it is
+    never lost and never duplicated. It has no text yet, so it is not triaged and not in the Inbox until the text
+    is pasted (save_pasted_text). Sharing the same link again returns the same row."""
+    from contentpilot.fetchers.jina import canonicalize, is_linkedin
+    now = _now(now)
+    canonical = canonicalize(url.strip())
+    row = conn.execute("SELECT id, raw_text FROM sources WHERE canonical_url = ?", (canonical,)).fetchone()
+    if row:
+        if not (row["raw_text"] or "").strip():
+            conn.execute("UPDATE sources SET fetch_status = 'blocked', fetch_error = 'login wall' WHERE id = ?", (row["id"],))
+        return row["id"]
+    cur = conn.execute(
+        "INSERT INTO sources (source_type, external_id, canonical_url, title, raw_text, fetched_at, saved_at, fetch_status, fetch_error) "
+        "VALUES (?, ?, ?, ?, '', ?, ?, 'blocked', 'login wall')",
+        ("linkedin" if is_linkedin(canonical) else "article", canonical, canonical, ((title or "").strip() or None), now, now))
+    return cur.lastrowid
+
+
+def get_source_state(conn, source_id: int) -> dict | None:
+    """What the share screens need about one saved link: its title, URL, fetch status, and whether it is in the Inbox."""
+    row = conn.execute(
+        "SELECT s.id, s.canonical_url, s.title, s.fetch_status, ps.status AS post_status, ps.post_type "
+        "FROM sources s LEFT JOIN post_state ps ON ps.source_id = s.id WHERE s.id = ?", (source_id,)).fetchone()
+    return dict(row) if row else None
+
+
+def save_pasted_text(conn, source_id: int, text: str, llm: triage.LLM = triage.openrouter_llm, now: int | None = None) -> dict:
+    """The manual path for a blocked post: store the text you pasted (fetch status 'manual'), then sort it like any
+    new post (one cheap model call, counted against the daily cap). Returns {"post", "triage"}."""
+    from contentpilot.storage import _content_hash
+    now = _now(now)
+    text = (text or "").strip()
+    if len(text) < PASTE_MIN_CHARS:
+        raise ValueError(f"Paste the post text (at least {PASTE_MIN_CHARS} characters).")
+    row = conn.execute("SELECT id, title FROM sources WHERE id = ?", (source_id,)).fetchone()
+    if row is None:
+        raise ValueError(f"no post {source_id}")
+    first_line = next((ln.strip() for ln in text.splitlines() if ln.strip()), "")[:120]
+    conn.execute("UPDATE sources SET raw_text = ?, content_hash = ?, fetch_status = 'manual', fetch_error = NULL, fetched_at = ?, "
+                 "title = COALESCE(NULLIF(title, ''), ?) WHERE id = ?", (text, _content_hash(text), now, first_line, source_id))
+    backfill_facts(conn, [source_id])
+    stats = run_triage(conn, llm=llm, now=now, only_ids=[source_id])
+    search.index_source(conn, source_id)
+    return {"post": get_post(conn, source_id), "triage": stats}
+
+
 def _embed_if_enabled(conn, embedder=None, now: int | None = None) -> dict | None:
     """Keep meaning search current once it is set up. Never fails the caller."""
     from contentpilot.copilot import embeddings
