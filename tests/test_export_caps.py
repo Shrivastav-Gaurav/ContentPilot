@@ -65,3 +65,17 @@ def test_export_post_chars_setting_changes_the_cap_and_a_bad_value_falls_back(co
         assert f"[text cut at {cap:,} characters]" in body or cap == 8000        # the 60 paragraphs (~10k) exceed 2,500 and 500
     monkeypatch.delenv("EXPORT_POST_CHARS")
     assert config.export_post_chars() == 8000
+
+
+def test_export_instructions_prompt_wording_rules_1_2_and_6():
+    t = " ".join(k.INSTRUCTIONS.split())
+    for phrase in (
+        "exclude it with a reason instead. Do not keep a post and add a caveat in its place. A post marked forced=true is the only exception.",
+        "If a post is now forced=true and the section still holds an old excluded note for it, delete that note and include the post.",
+        "Describe a post's motive only as far as the post shows it. Say 'promotes a vendor platform', not 'sponsored', unless the post says so.",
+        "Cite a post only for what that post actually says. Do not combine two posts to create a conclusion and tag it as two sources.",
+        "start the bullet with 'Inference:' and cite each post it draws on.",
+    ):
+        assert phrase in t, phrase
+    out = k.build_export("EX-0001", 0, [], [(2, "A")], [], {2: "A"})
+    assert "promotes a vendor platform" in out and "start the bullet with 'Inference:'" in out
