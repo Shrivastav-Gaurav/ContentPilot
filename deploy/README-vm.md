@@ -219,6 +219,9 @@ export (the document moved on) unless only untouched sections changed since, in 
 sections. Warnings (shown, not blocking): a section that became much shorter, a heading changed, a section with no
 new posts that was edited (the edit is ignored).
 
+In the document, **Established** means the best-supported points (single-source points are allowed; the source-count
+tag on each bullet shows how many sources back it).
+
 Optional setting: `knowledge.outdated_days` in the `settings` table (default 90) for the "May be outdated" flag.
 
 **Try it on a scratch copy first** (laptop, empty database): `python -m scripts.v3_knowledge_sample --load --tag`

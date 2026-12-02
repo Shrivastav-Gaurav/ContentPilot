@@ -86,6 +86,8 @@ with tab_doc:
     today = date.today()
     st.download_button("Download the document (.md)", view["text"], file_name="knowledge.md", mime="text/markdown",
                        key="dl_doc")
+    st.caption("Established = the best-supported points; a single-source point can be there, and the source count on each "
+               "point shows how many sources back it.")
     st.caption(f"Revision {doc.rev}. 'May be outdated' appears on time-sensitive points whose newest source is more than "
                f"{view['outdated_days']} days old (computed here, not by the model).")
     any_content = False

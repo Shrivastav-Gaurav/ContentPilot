@@ -89,6 +89,8 @@ One running Markdown document, one section per topic, enriched from the posts yo
    diff and confirm; the replacement is a single database transaction. The last 10 documents are kept and
    **Restore previous** brings back the last one.
 
+**Established** means the best-supported points: a point backed by a single source can sit there, and the `single source` / `N sources` tag on every bullet shows how well it is backed.
+
 The file format (`<!-- cp-doc rev=N export=EX-n -->`, `<!-- section:ID -->`, `[P123]` citations, a source count and
 newest source date on every bullet) is documented in `contentpilot/copilot/knowledge.py` and checked on import.
 "May be outdated" on time-sensitive points is computed by the app (newest source older than 90 days; setting
