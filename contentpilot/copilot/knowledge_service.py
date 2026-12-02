@@ -470,8 +470,24 @@ def pending_batch(conn) -> list[dict]:
     return [r for r in list_items(conn, ("pending",)) if any(t["id"] != UNSORTED_ID for t in r["topics"])]
 
 
-def create_export(conn, now: int | None = None) -> dict:
-    """Build the .md for Claude from the pending batch and record it. Changes nothing else (posts stay pending)."""
+def _next_export_id(conn) -> str:
+    n = (conn.execute("SELECT COALESCE(MAX(id), 0) FROM knowledge_exports").fetchone()[0] or 0) + 1
+    return f"EX-{n:04d}"
+
+
+def record_export(conn, export_id: str, post_ids: list[int], hashes: dict[int, str], base_rev: int, now: int,
+                  kind: str = "export") -> None:
+    """The record every update path is checked against (one export applies once): the posts sent, the touched
+    sections' hashes and the base revision. kind: export (Export for Claude), quick (on-demand), bulk (strong model)."""
+    conn.execute(
+        "INSERT INTO knowledge_exports (export_id, post_ids, section_hashes, base_rev, created_at, kind) VALUES (?, ?, ?, ?, ?, ?)",
+        (export_id, json.dumps(sorted(post_ids)), json.dumps({str(t): h for t, h in hashes.items()}), base_rev, now, kind))
+
+
+def create_export(conn, now: int | None = None, *, cap: int | None = None, kind: str = "export") -> dict:
+    """Build the .md for Claude from the pending batch and record it. Changes nothing else (posts stay pending).
+
+    The bulk run calls this with cap=POST_CHAR_CAP and kind='bulk' and uses the posts and sections it returns."""
     now = _now(now)
     doc = get_doc(conn, now)
     batch = pending_batch(conn)
@@ -492,21 +508,19 @@ def create_export(conn, now: int | None = None) -> dict:
                                    r["canonical_url"], topics, text, duplicate_of=None if dup == sid else dup,
                                    forced=bool(r["override"])))
     touched_ids = sorted({t for p in posts for t in p.topic_ids}, key=lambda t: order[t])
-    n = (conn.execute("SELECT COALESCE(MAX(id), 0) FROM knowledge_exports").fetchone()[0] or 0) + 1
-    export_id = f"EX-{n:04d}"
+    export_id = _next_export_id(conn)
+    today = datetime.fromtimestamp(now, timezone.utc).date()
     text = kn.build_export(export_id, doc.rev, [doc.sections[t] for t in touched_ids], section_topics(conn), posts, names,
-                          cap=config.export_post_chars(), today=datetime.fromtimestamp(now, timezone.utc).date())
-    conn.execute(
-        "INSERT INTO knowledge_exports (export_id, post_ids, section_hashes, base_rev, created_at) VALUES (?, ?, ?, ?, ?)",
-        (export_id, json.dumps([p.id for p in posts]),
-         json.dumps({str(t): doc.sections[t].hash() for t in touched_ids}), doc.rev, now))
+                          cap=cap or config.export_post_chars(), today=today)
+    record_export(conn, export_id, [p.id for p in posts], {t: doc.sections[t].hash() for t in touched_ids}, doc.rev, now, kind)
     return {"export_id": export_id, "text": text, "post_ids": [p.id for p in posts], "sections": touched_ids,
-            "base_rev": doc.rev, "filename": f"contentpilot-export-{export_id}.md"}
+            "base_rev": doc.rev, "filename": f"contentpilot-export-{export_id}.md", "posts": posts, "names": names,
+            "today": today}
 
 
 def list_exports(conn, limit: int = 10) -> list[dict]:
     rows = conn.execute("SELECT export_id, post_ids, base_rev, created_at, applied_at, applied_rev FROM knowledge_exports "
-                        "ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+                        "WHERE kind = 'export' ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
     return [{**dict(r), "post_ids": json.loads(r["post_ids"])} for r in rows]
 
 
@@ -539,7 +553,7 @@ class ImportPreview:
         return not self.reasons
 
 
-def _evaluate(conn, text: str, now: int) -> tuple[ImportPreview, kn.Doc | None, kn.Doc | None, dict | None]:
+def _evaluate(conn, text: str, now: int, allow_new: bool = False) -> tuple[ImportPreview, kn.Doc | None, kn.Doc | None, dict | None]:
     pv = ImportPreview()
     try:
         returned = kn.parse(text, today=datetime.fromtimestamp(now, timezone.utc).date())
@@ -597,7 +611,7 @@ def _evaluate(conn, text: str, now: int) -> tuple[ImportPreview, kn.Doc | None, 
         known |= {r["id"] for r in conn.execute(f"SELECT id FROM sources WHERE id IN ({','.join('?' * len(chunk))})", chunk)}
     live_touched = {t for t in touched if t in current.sections and t in names}
     report = kn.check_returned(current, returned, touched=live_touched, batch_ids=set(pv.batch_ids), known_ids=known,
-                               topic_names=names)
+                               topic_names=names, allow_new=allow_new)
     if returned.appendix.strip() and returned.appendix.strip() != current.appendix.strip():
         pv.warnings.append("The 'Imported notes' appendix in the file differs from the app's copy; the app keeps its own.")
     pv.reasons += report.errors
@@ -611,7 +625,7 @@ def preview_import(conn, text: str, now: int | None = None) -> ImportPreview:
     return _evaluate(conn, text, _now(now))[0]
 
 
-def _mark_items(conn, pv: ImportPreview, returned: kn.Doc, new_doc: kn.Doc, now: int) -> dict:
+def _mark_items(conn, pv: ImportPreview, returned: kn.Doc, new_doc: kn.Doc, now: int, quick: bool = False) -> dict:
     cited = set()
     excluded: dict[int, str] = {}
     for tid in pv.apply_ids:
@@ -620,9 +634,13 @@ def _mark_items(conn, pv: ImportPreview, returned: kn.Doc, new_doc: kn.Doc, now:
         excluded.update({i: r for i, r in sec.excluded})
     done = out = 0
     for pid in pv.batch_ids:
-        if pid in cited:
-            conn.execute("UPDATE knowledge_items SET state = 'incorporated', incorporated_in_rev = ?, updated_at = ? "
-                         "WHERE source_id = ?", (new_doc.rev, now, pid))
+        if pid in cited and quick:           # a quick note: the post stays pending, now with a note in 'New'
+            conn.execute("UPDATE knowledge_items SET noted_in_rev = ?, updated_at = ? WHERE source_id = ?",
+                         (new_doc.rev, now, pid))
+            done += 1
+        elif pid in cited:
+            conn.execute("UPDATE knowledge_items SET state = 'incorporated', incorporated_in_rev = ?, noted_in_rev = NULL, "
+                         "updated_at = ? WHERE source_id = ?", (new_doc.rev, now, pid))
             service.record_action(conn, pid, INCORPORATED_ACTION, destination=f"Knowledge document revision {new_doc.rev}", now=now)
             done += 1
         elif pid in excluded:
@@ -634,10 +652,17 @@ def _mark_items(conn, pv: ImportPreview, returned: kn.Doc, new_doc: kn.Doc, now:
 
 
 def apply_import(conn, text: str, *, confirmed: bool, allow_partial: bool = False, now: int | None = None) -> dict:
-    """Replace the document with the checked, confirmed update. All or nothing.
+    """Replace the document with the checked, confirmed update (Export for Claude's reply). All or nothing."""
+    return apply_evaluated(conn, text, confirmed=confirmed, allow_partial=allow_partial, now=now, kind="import")
 
-    One savepoint covers: the backup, the new document and revision, the posts marked incorporated or
-    excluded, the Done log entries and the export record. Any failure rolls all of it back."""
+
+def apply_evaluated(conn, text: str, *, confirmed: bool, allow_partial: bool = False, now: int | None = None,
+                    kind: str = "import", strict_base: bool = False, on_done=None) -> dict:
+    """The one atomic apply behind all three update paths (kind: import, bulk, quick).
+
+    One savepoint covers: the backup, the new document and revision, the posts marked, the Done log entries and
+    the export record. Any failure rolls all of it back. strict_base refuses a document that moved on at all
+    (the bulk run); on_done(conn, stats, new_doc) runs inside the savepoint (the bulk run records its result there)."""
     now = _now(now)
     if not confirmed:
         raise ImportBlocked(["Confirm the changes first."])
@@ -645,23 +670,30 @@ def apply_import(conn, text: str, *, confirmed: bool, allow_partial: bool = Fals
         conn.execute("BEGIN")         # so RELEASE below never commits on its own: the caller commits
     conn.execute("SAVEPOINT knowledge_import")
     try:
-        pv, returned, current, exp = _evaluate(conn, text, now)
+        pv, returned, current, exp = _evaluate(conn, text, now, allow_new=(kind == "quick"))
         if not pv.can_apply:
             raise ImportBlocked(pv.reasons)
+        if strict_base and pv.stale:
+            raise ImportBlocked([f"The document moved on from revision {exp['base_rev']} to {current.rev} while this ran; "
+                                 "nothing was changed. Run it again."])
         if pv.partial and not allow_partial:
             raise ImportBlocked(["The document changed since the export; confirm applying only the exported sections."])
         new_rev = current.rev + 1
         new_doc = kn.apply_sections(current, returned, pv.apply_ids, pv.names, rev=new_rev, export_id=exp["export_id"])
         old_text = _doc_row(conn)["text"]
-        _backup(conn, current.rev, old_text, f"import {exp['export_id']}", now)
+        _backup(conn, current.rev, old_text, f"{kind} {exp['export_id']}", now)
         _store_doc(conn, new_doc, now)
-        stats = _mark_items(conn, pv, returned, new_doc, now)
+        stats = _mark_items(conn, pv, returned, new_doc, now, quick=(kind == "quick"))
         conn.execute("UPDATE knowledge_exports SET applied_at = ?, applied_rev = ? WHERE export_id = ?",
                      (now, new_rev, exp["export_id"]))
-        if _setting(conn, FIRST_IMPORT_KEY) is None:
+        if kind != "quick" and _setting(conn, FIRST_IMPORT_KEY) is None:      # Prep retires after the first import or bulk run
             _set_setting(conn, FIRST_IMPORT_KEY, str(now))
+        out = {"revision": new_rev, "sections": pv.apply_ids, "partial": pv.partial, "export_id": exp["export_id"],
+               "warnings": pv.warnings, **stats}
+        if on_done:
+            on_done(conn, out, new_doc)
         conn.execute("RELEASE knowledge_import")
-        return {"revision": new_rev, "sections": pv.apply_ids, "partial": pv.partial, "export_id": exp["export_id"], **stats}
+        return out
     except BaseException:
         conn.execute("ROLLBACK TO knowledge_import")
         conn.execute("RELEASE knowledge_import")
@@ -686,6 +718,14 @@ def requeue_orphans(conn, doc: kn.Doc, now: int) -> list[int]:
         conn.execute("UPDATE knowledge_items SET state = 'pending', incorporated_in_rev = NULL, updated_at = ? "
                      "WHERE source_id = ?", (now, sid))
     return ids
+
+
+def resync_noted(conn, doc: kn.Doc) -> None:
+    """An item counts as 'noted' only while the document still holds its note under 'New, not yet reviewed'."""
+    noted_now = {i for sec in doc.sections.values() for b in sec.parts[kn.NEW_PART] for i in b.ids}
+    for r in conn.execute("SELECT source_id FROM knowledge_items WHERE noted_in_rev IS NOT NULL").fetchall():
+        if r["source_id"] not in noted_now:
+            conn.execute("UPDATE knowledge_items SET noted_in_rev = NULL WHERE source_id = ?", (r["source_id"],))
 
 
 def restore_previous(conn, now: int | None = None) -> dict:
@@ -718,6 +758,7 @@ def restore_previous(conn, now: int | None = None) -> dict:
                                  "exclusion_reason = NULL, updated_at = ? WHERE state = 'excluded' AND excluded_in_rev = ?",
                                  (now, current.rev)).rowcount
         reverted += len(requeue_orphans(conn, restored, now))
+        resync_noted(conn, restored)
         conn.execute("DELETE FROM knowledge_backups WHERE id = ?", (row["id"],))
         conn.execute("RELEASE knowledge_restore")
         return {"revision": restored.rev, "restored_from": row["revision"], "posts_back_to_pending": reverted}

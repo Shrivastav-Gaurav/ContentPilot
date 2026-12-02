@@ -313,6 +313,30 @@ _MIGRATIONS = {
         -- Restore previous must put back the posts an import excluded: remember which revision excluded them.
         ALTER TABLE knowledge_items ADD COLUMN excluded_in_rev INTEGER;
     """,
+    12: """
+        -- Sprint 6b: quick notes (a post stays pending but has a note in 'New, not yet reviewed'),
+        -- the kind of each update record, and the bulk-run records (one row per run, doubles as the lock).
+        ALTER TABLE knowledge_items ADD COLUMN noted_in_rev INTEGER;
+        ALTER TABLE knowledge_exports ADD COLUMN kind TEXT NOT NULL DEFAULT 'export';
+        CREATE TABLE knowledge_runs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            kind TEXT NOT NULL DEFAULT 'bulk',
+            state TEXT NOT NULL CHECK (state IN ('queued', 'running', 'applied', 'waiting', 'failed', 'declined')),
+            export_id TEXT,
+            base_rev INTEGER NOT NULL,
+            post_ids TEXT NOT NULL,             -- JSON list of source ids sent
+            sections TEXT NOT NULL,             -- JSON list of topic ids sent
+            estimate_usd REAL,
+            cost_usd REAL NOT NULL DEFAULT 0,
+            model TEXT,
+            message TEXT,
+            result_text TEXT,                   -- the assembled returned document, kept while it waits for confirmation
+            applied_rev INTEGER,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX idx_knowledge_runs_state ON knowledge_runs(state);
+    """,
 }
 
 
