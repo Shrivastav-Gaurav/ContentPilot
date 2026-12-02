@@ -29,8 +29,12 @@ JINA = ("Title: {title}\n\nURL Source: {url}\n\nPublished Time: {published}\n\nM
         "## {author}’s Post\n\n{body}")
 
 
-def load_posts() -> list[dict]:
-    with open(FIXTURE, encoding="utf-8") as f:
+TESTSET = os.path.join(os.path.dirname(FIXTURE), "knowledge_testset", "posts.json")
+
+
+def load_posts(fixture: str | None = None) -> list[dict]:
+    """The 14-post sample by default; pass TESTSET for the 15-post Sprint 6b quality set."""
+    with open(fixture or FIXTURE, encoding="utf-8") as f:
         return json.load(f)
 
 
@@ -38,7 +42,7 @@ def sample_ids(conn) -> list[int]:
     return [r["id"] for r in conn.execute("SELECT id FROM sources WHERE canonical_url LIKE ?", (PREFIX + "%",))]
 
 
-def load(conn, tag: bool = False, force: bool = False, now: int | None = None) -> dict:
+def load(conn, tag: bool = False, force: bool = False, now: int | None = None, fixture: str | None = None) -> dict:
     now = int(time.time()) if now is None else now
     others = conn.execute("SELECT COUNT(*) FROM sources WHERE canonical_url NOT LIKE ?", (PREFIX + "%",)).fetchone()[0]
     if others and not force:
@@ -47,7 +51,7 @@ def load(conn, tag: bool = False, force: bool = False, now: int | None = None) -
     ks.ensure_topics(conn, now)
     by_name = {t["name"]: t["id"] for t in ks.list_topics(conn, include_unsorted=False)}
     added = tagged = 0
-    for p in load_posts():
+    for p in load_posts(fixture):
         url = f"{PREFIX}{p['n']}"
         if conn.execute("SELECT 1 FROM sources WHERE canonical_url = ?", (url,)).fetchone():
             continue
