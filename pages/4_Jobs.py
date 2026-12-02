@@ -119,7 +119,7 @@ if st.session_state.jobs_flash:
 
 sort, within = sort_filter_controls(now)    # same two dropdowns, same place, as the Inbox and Knowledge pages
 all_jobs = jobs
-jobs = listing.apply(jobs, sort, within, now)   # the "#" rank and "Apply this week" still come from fit scores
+jobs = listing.apply(jobs, sort, within, now)   # "Fit rank" and "Apply this week" still come from fit scores
 if len(jobs) != len(all_jobs):
     st.caption(f"Showing {len(jobs)} of {len(all_jobs)} jobs (saved within the chosen period).")
 
@@ -137,7 +137,7 @@ if not jobs:
     st.stop()
 
 table = [{
-    "#": j["rank"],
+    "Fit rank": j["rank"],
     "Fit": j["fit"]["fit_score"] if j["fit"] else None,
     "Role": j["role_title"] or j["display_title"],
     "Employer": (j["fit"] or {}).get("employer") or ("Check employer" if j["fit"] else "—"),
@@ -145,7 +145,8 @@ table = [{
     "": "Apply this week" if j["apply_this_week"] else "",
 } for j in jobs]
 st.dataframe(table, hide_index=True, width="stretch",
-             column_config={"#": st.column_config.NumberColumn(width="small"),
+             column_config={"Fit rank": st.column_config.NumberColumn(width="small", format="#%d",
+                                                         help="Rank by fit score, not position in this list"),
                             "Fit": st.column_config.ProgressColumn(min_value=0, max_value=100, format="%d")})
 
 for j in jobs:
@@ -153,6 +154,7 @@ for j in jobs:
     f = j["fit"]
     with st.container(border=True, key=f"row_{sid}"):
         badges = []
+        badges.append(f":blue-badge[Fit rank #{j['rank']}]")   # by fit score, not by position in this list
         if j["apply_this_week"]:
             badges.append(":green-badge[Apply this week]")
         if f:
@@ -168,7 +170,7 @@ for j in jobs:
             if listing.open_tag(j, now):
                 badges.append(f":gray-badge[{listing.OPEN_TAG}]")
         st.markdown(" ".join(b for b in badges if b))
-        st.markdown(f"**{j['rank']}. {md(j['role_title'] or j['display_title'])}**")
+        st.markdown(f"**{md(j['role_title'] or j['display_title'])}**")
         employer = (f or {}).get("employer")
         st.caption(" · ".join(x for x in (
             md(employer) if employer else None,

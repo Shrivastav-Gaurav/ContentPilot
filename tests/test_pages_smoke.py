@@ -121,3 +121,36 @@ def test_prep_notebook_retires_after_the_first_import(seeded):
     home = run("Home.py")
     link_labels = [e.proto.label for e in home.get("page_link")]
     assert any("Knowledge" in x for x in link_labels) and not any("Prep Notebook" in x for x in link_labels)
+
+
+def test_jobs_page_labels_rank_as_fit_rank_and_does_not_use_it_as_list_position(seeded):
+    from contentpilot import db
+    now = seeded
+    c = db.get_connection()
+    c.execute("INSERT INTO authors (id, name) VALUES (9, 'Author 9')")
+    c.execute("INSERT INTO sources (id, source_type, canonical_url, title, author_id, raw_text, published_at, saved_at, fetched_at) "
+              "VALUES (9, 'linkedin', 'https://li/9', 'An older job post but saved later', 9, 'Markdown Content:\nBody', ?, ?, ?)",
+              (now - 40 * DAY, now - DAY, now))
+    c.execute("INSERT INTO post_state (source_id, post_type, status, summary, due_at) VALUES (9, 'job', 'open', 'Job nine summary', ?)", (now,))
+    c.execute("INSERT INTO job_tracking (source_id, user_status) VALUES (9, 'not_started')")
+    c.commit()
+    c.close()
+    at = run("pages/4_Jobs.py")
+    text = [m.value for m in at.markdown]
+    badges = [t for t in text if "Fit rank #" in t]
+    assert len(badges) == 2
+    assert "Fit rank #2" in badges[0] and "Fit rank #1" in badges[1]          # list is newest-saved first; rank is by fit
+    assert not any(t.startswith("**1. ") or t.startswith("**2. ") for t in text)  # no number that reads like a position
+
+
+def test_outdated_flag_depends_on_today_not_on_anything_stored(conn_for_flag=None):
+    from datetime import date
+    from contentpilot.copilot import knowledge as kn
+    sec = kn.Section(2, "Tools")
+    sec.parts["Time-sensitive"] = [kn.Bullet("Model Alpha costs $0.50", "2026-03-04", [5])]
+    stored = sec.render()
+    assert "outdated" not in stored.lower()                                           # never written into the document
+    assert "May be outdated" not in kn.section_markdown(sec, date(2026, 5, 1))        # 58 days: fresh
+    assert "May be outdated" in kn.section_markdown(sec, date(2026, 6, 15))           # 103 days: flagged
+    assert "May be outdated" not in kn.section_markdown(sec, date(2026, 6, 15), outdated_days=180)   # the setting
+    assert sec.render() == stored                                                     # displaying changed nothing
