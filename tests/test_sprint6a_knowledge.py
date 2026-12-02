@@ -3,6 +3,7 @@
 Temp database (conftest), fake model, canned returned files. No network, no API calls.
 """
 import json
+import os
 
 import pytest
 
@@ -626,3 +627,44 @@ def test_override_clears_the_excluded_marker_revision(conn):
     ks.apply_import(conn, kn.Doc(0, ex["export_id"], {inc: sec}).render(), confirmed=True, now=NOW + 1)
     ks.override_excluded(conn, 1, NOW + 2)
     assert ks.get_item(conn, 1)["excluded_in_rev"] is None
+
+
+# --- export text: the author's words only --------------------------------------------------------------------
+
+GUEST_PAGE = open(os.path.join(os.path.dirname(__file__), "fixtures", "linkedin_guest_page.txt"), encoding="utf-8").read()
+AUTHOR_WORDS = (
+    "We had a 4 hour outage in October. The postmortem did not ask who did it. It asked which control was missing.\n\n"
+    "Three changes came out of it: a second reviewer on config, a quarterly rollback drill, and one named owner per "
+    "action item. See the write-up for the numbers.")
+
+
+def test_linkedin_guest_page_comes_out_as_the_authors_words_only():
+    assert ks.export_post_text(GUEST_PAGE) == AUTHOR_WORDS
+    out = ks.export_post_text(GUEST_PAGE)
+    for junk in ("Sign in", "Agree & Join", "Skip to main", "![", "trk=", "licdn", "Fernanda", "comment that must not"):
+        assert junk not in out
+
+
+def test_export_uses_the_cleaned_text_and_keeps_the_cap_for_the_words_that_matter(conn):
+    inc = tid(conn, INC)
+    conn.execute("UPDATE sources SET raw_text = ? WHERE id = 1", (GUEST_PAGE,))
+    add(conn, 1, [inc])
+    text = ks.create_export(conn, NOW)["text"]
+    body = text.split('<post id="P1"')[1].split("</post>")[0].split(">", 1)[1].strip()
+    assert body == AUTHOR_WORDS
+
+
+def test_a_non_linkedin_article_is_left_intact():
+    article = ("Title: Estimation\n\nURL Source: https://blog.example.com/estimation\n\nMarkdown Content:\n"
+               "# Estimation\n\nRanges beat points. See [the paper](https://example.com/p?utm_source=x) and the chart:\n\n"
+               "![chart](https://blog.example.com/chart.png)\n\nSign in to subscribe.\n")
+    from contentpilot.copilot.parsing import body_text
+    out = ks.export_post_text(article)
+    assert out == body_text(article)
+    assert "![chart](https://blog.example.com/chart.png)" in out and "utm_source=x" in out
+    assert ks.export_post_text(None) == ""
+
+
+def test_tracking_parameters_and_sign_in_links_are_stripped_but_real_links_stay():
+    out = ks.clean_extracted_text("Read https://a.com/x?utm_source=z&id=3 or https://www.linkedin.com/signup?trk=q here")
+    assert "https://a.com/x?id=3" in out and "utm_source" not in out and "signup" not in out

@@ -1,0 +1,47 @@
+Title: Why postmortems fail | Priya Nair | 142 comments
+
+URL Source: https://www.linkedin.com/posts/priya-nair_postmortem-activity-1
+
+Published Time: 2026-11-18T09:12:00.000Z
+
+Markdown Content:
+Agree & Join LinkedIn
+
+By clicking Continue to join or sign in, you agree to LinkedIn’s [User Agreement](https://www.linkedin.com/legal/user-agreement?trk=linkedin-tc_auth-button_user-agreement), [Privacy Policy](https://www.linkedin.com/legal/privacy-policy?trk=linkedin-tc_auth-button_privacy-policy), and [Cookie Policy](https://www.linkedin.com/legal/cookie-policy?trk=linkedin-tc_auth-button_cookie-policy).
+
+[Skip to main content](https://www.linkedin.com/posts/priya-nair_postmortem-activity-1#main-content)[LinkedIn](https://www.linkedin.com/?trk=public_post_nav-header-logo)
+
+*   [Articles](https://www.linkedin.com/pulse/topics/home-7000?trk=public_post_guest_nav_menu_articles)
+*   [People](https://www.linkedin.com/pub/dir/+/+?trk=public_post_guest_nav_menu_people)
+*   [Learning](https://www.linkedin.com/learning/search?trk=public_post_guest_nav_menu_learning)
+*   [Jobs](https://www.linkedin.com/jobs/search?trk=public_post_guest_nav_menu_jobs)
+
+[Sign in](https://www.linkedin.com/login?session_redirect=https%3A%2F%2Fwww%2Elinkedin%2Ecom&trk=public_post_nav-header-signin)[Join now](https://www.linkedin.com/signup/cold-join?trk=public_post_nav-header-join)
+
+# Priya Nair’s Post
+
+[![Image 1: View profile for Priya Nair](https://media.licdn.com/dms/image/avatar.jpg)](https://www.linkedin.com/in/priya-nair?trk=public_post_feed-actor-image)
+
+[Priya Nair](https://www.linkedin.com/in/priya-nair?trk=public_post_feed-actor-name) 3w
+
+*   [Report this post](https://www.linkedin.com/uas/login?session_redirect=https%3A%2F%2Fwww%2Elinkedin%2Ecom%2Fposts%2Fpriya-nair&trk=public_post_ellipsis-menu-semaphore-sign-in-redirect)
+
+We had a 4 hour outage in October. The postmortem did not ask who did it. It asked which control was missing.
+
+Three changes came out of it: a second reviewer on config, a quarterly rollback drill, and one named owner per action item. See the [write-up](https://example.com/writeup?utm_source=linkedin&id=7) for the numbers.
+
+![Image 2: Postmortem template](https://media.licdn.com/dms/image/template.png)
+
+[![Image 3](https://static.licdn.com/like.svg) 312](https://www.linkedin.com/signup/cold-join?trk=public_post_social-actions-reactions)[45 Comments](https://www.linkedin.com/signup/cold-join?trk=public_post_social-actions-comments)
+
+[Like](https://www.linkedin.com/signup/cold-join?trk=public_post_like-cta)[Comment](https://www.linkedin.com/signup/cold-join?trk=public_post_comment-cta)[Share](https://www.linkedin.com/signup/cold-join?trk=public_post_share-cta)
+
+[Fernanda Lopes](https://www.linkedin.com/in/fl?trk=public_post_comment_actor-name) 3w
+
+A comment that must not be included in the export.
+
+Sign in to view more content
+
+Create your free account or sign in to continue your search
+
+More Relevant Posts

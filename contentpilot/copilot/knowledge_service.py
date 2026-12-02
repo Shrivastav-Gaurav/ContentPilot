@@ -14,6 +14,7 @@ import re
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from pydantic import BaseModel, Field
 
@@ -428,6 +429,37 @@ def _norm_hash(text: str) -> str:
     return hashlib.sha1(re.sub(r"\W+", " ", text.lower()).strip().encode("utf-8")).hexdigest()
 
 
+_URL = re.compile(r"https?://[^\s)\]>\"']+")
+_TRACKING_PARAM = re.compile(r"(?i)^(utm_.*|trk|trkinfo|trackingid|refid|lipi|midtoken|midsig|otptoken|eid|"
+                             r"original_referer|ref|fbclid|gclid|mc_cid|mc_eid)$")
+_NOISE_URL = re.compile(r"(?i)^https?://[^/]*linkedin\.com/(signup|login|uas/|checkpoint|li/track|csp/|psettings)")
+
+
+def clean_extracted_text(text: str) -> str:
+    """Take tracking out of a post body: drop sign-in/sign-up/pixel links, strip tracking parameters from the rest."""
+    def fix(m: re.Match) -> str:
+        url = m.group(0)
+        if _NOISE_URL.match(url):
+            return ""
+        parts = urlsplit(url)
+        kept = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if not _TRACKING_PARAM.match(k)]
+        if len(kept) == len(parse_qsl(parts.query, keep_blank_values=True)):
+            return url
+        return urlunsplit(parts._replace(query=urlencode(kept)))
+
+    text = _URL.sub(fix, text)
+    text = re.sub(r"[ \t]+\n", "\n", text)
+    return re.sub(r"\n{3,}", "\n\n", text).strip()
+
+
+def export_post_text(raw_text: str | None, fetch_status: str | None = None) -> str:
+    """The text of a post for the export: the author's own words from a stored LinkedIn page (no sign-in menus, link
+    lists, comments, images or tracking links). Falls back to the raw text, unchanged, when nothing can be extracted
+    (an article, a video transcript)."""
+    body = clean_extracted_text(service.extract_post_body(raw_text, fetch_status))
+    return body if body else body_text(raw_text)
+
+
 def pending_batch(conn) -> list[dict]:
     """Pending posts that have at least one real topic: the posts an export would carry."""
     return [r for r in list_items(conn, ("pending",)) if any(t["id"] != UNSORTED_ID for t in r["topics"])]
@@ -446,8 +478,8 @@ def create_export(conn, now: int | None = None) -> dict:
     first_seen: dict[str, int] = {}
     for r in sorted(batch, key=lambda r: r["source_id"]):
         sid = r["source_id"]
-        raw = conn.execute("SELECT raw_text FROM sources WHERE id = ?", (sid,)).fetchone()["raw_text"]
-        text = body_text(raw)
+        src = conn.execute("SELECT raw_text, fetch_status FROM sources WHERE id = ?", (sid,)).fetchone()
+        text = export_post_text(src["raw_text"], src["fetch_status"])
         topics = sorted((t["id"] for t in r["topics"] if t["id"] != UNSORTED_ID), key=lambda t: order[t])
         h = _norm_hash(text) if text.strip() else f"id{sid}"
         dup = first_seen.setdefault(h, sid)
