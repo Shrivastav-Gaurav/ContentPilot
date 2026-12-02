@@ -337,6 +337,32 @@ _MIGRATIONS = {
         );
         CREATE INDEX idx_knowledge_runs_state ON knowledge_runs(state);
     """,
+    13: """
+        -- Sprint 7a: the weekly backup email is a third kind of mail in digest_log (same once-per-day guard),
+        -- and the interview questions already shown in the daily email are remembered so none repeats until all were shown.
+        BEGIN;
+        CREATE TABLE digest_log_new (
+            kind TEXT NOT NULL CHECK (kind IN ('daily', 'weekly', 'backup')),
+            day TEXT NOT NULL,
+            status TEXT NOT NULL CHECK (status IN ('sending', 'sent', 'failed', 'skipped')),
+            items INTEGER NOT NULL DEFAULT 0,
+            error TEXT,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL,
+            PRIMARY KEY (kind, day)
+        );
+        INSERT INTO digest_log_new (kind, day, status, items, error, created_at, updated_at)
+            SELECT kind, day, status, items, error, created_at, updated_at FROM digest_log;
+        DROP TABLE digest_log;
+        ALTER TABLE digest_log_new RENAME TO digest_log;
+        CREATE TABLE digest_questions (
+            qkey TEXT PRIMARY KEY,
+            topic_id INTEGER,
+            shown_day TEXT NOT NULL,
+            shown_at INTEGER NOT NULL
+        );
+        COMMIT;
+    """,
 }
 
 

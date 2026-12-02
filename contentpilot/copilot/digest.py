@@ -15,12 +15,17 @@ from email.message import EmailMessage
 from typing import Callable
 from zoneinfo import ZoneInfo
 
+from contentpilot import backup as backup_lib
+from contentpilot import db
+from contentpilot.copilot import digest_learn as learn
 from contentpilot.copilot import service
 from contentpilot.copilot.rules import DAY, TYPE_LABELS, start_of_day
 
 TZ = ZoneInfo("Asia/Kolkata")
 DAILY_AT = (7, 30)               # every day
 WEEKLY_AT = (6, 18, 0)           # weekday (Monday=0 ... Sunday=6), hour, minute
+BACKUP_AT = (6, 18, 10)          # the backup email follows the Sunday summary
+KINDS = ("daily", "weekly", "backup")
 MAX_DUE_ITEMS = 10
 TOP_JOBS = 3
 RETRY_AFTER_SEC = 30 * 60        # a failed send is retried at most every 30 minutes
@@ -36,6 +41,8 @@ class Digest:
     html: str
     reminded_ids: list[int] = field(default_factory=list)   # counted as reminded once sent
     counts: dict = field(default_factory=dict)
+    attachments: list = field(default_factory=list)          # [(filename, bytes, mime)]
+    question: dict | None = None                             # the interview question shown; remembered once sent
 
 
 # --- settings ---------------------------------------------------------------------
@@ -58,9 +65,37 @@ def send_gmail(settings: dict, digest: Digest) -> None:
     msg["To"] = settings["DIGEST_TO"]
     msg.set_content(digest.text)
     msg.add_alternative(digest.html, subtype="html")
+    for name, data, mime in digest.attachments:
+        maintype, _, subtype = mime.partition("/")
+        msg.add_attachment(data, maintype=maintype, subtype=subtype, filename=name)
     with smtplib.SMTP_SSL("smtp.gmail.com", 465, context=ssl.create_default_context(), timeout=30) as smtp:
         smtp.login(settings["GMAIL_USER"], settings["GMAIL_APP_PASSWORD"])
         smtp.send_message(msg)
+
+
+def check_settings(env=None) -> dict:
+    """What `send_digest --check` reports: which of the four settings are set, missing or malformed. Names only,
+    never a value."""
+    env = os.environ if env is None else env
+    vals = {k: (env.get(k) or "").strip() for k in REQUIRED_ENV}
+    missing = [k for k, v in vals.items() if not v]
+    problems = []
+    if vals["DIGEST_TO"] and "@" not in vals["DIGEST_TO"]:
+        problems.append("DIGEST_TO does not look like an email address")
+    if vals["GMAIL_USER"] and "@" not in vals["GMAIL_USER"]:
+        problems.append("GMAIL_USER does not look like an email address")
+    if vals["APP_BASE_URL"] and not vals["APP_BASE_URL"].startswith(("https://", "http://")):
+        problems.append("APP_BASE_URL must start with https:// (it is used for the links in the email)")
+    return {"ok": not missing and not problems, "missing": missing, "problems": problems,
+            "present": [k for k, v in vals.items() if v]}
+
+
+def make_test_email(settings: dict) -> Digest:
+    text = ("This is a test from ContentPilot (scripts/send_digest.py --check).\n"
+            "If you can read this, the daily email, the Sunday summary and the weekly backup email can reach you.\n"
+            f"Links in the real emails start with {settings['APP_BASE_URL']}/")
+    htm = "<p>" + html.escape(text).replace(chr(10), "<br>") + "</p>"
+    return Digest("test", "[TEST] ContentPilot email check", text, htm)
 
 
 # --- building ---------------------------------------------------------------------
@@ -141,7 +176,7 @@ def _jobs_part(conn, base: str, now: int, resume_hash: str | None):
     jobs = top_jobs(conn, resume_hash, now)
     if not jobs:
         return None, 0
-    entries = [_line(j, base, now, f"fit {j['fit']['fit_score']}"
+    entries = [_line({**j, "post_type": "job"}, base, now, f"Fit rank #{j['rank']} · fit {j['fit']['fit_score']}"
                      + (f" · {j['fit']['employer']}" if j["fit"].get("employer") else "")) for j in jobs]
     return ("jobs", *_section(f"Top {len(jobs)} jobs to apply to", entries)), len(jobs)
 
@@ -177,7 +212,69 @@ def _sections(conn, base: str, now: int, resume_hash: str | None):
     jobs_part, n_jobs = _jobs_part(conn, base, now, resume_hash)
     decide_part, n_decide = _decide_part(conn, base, now)
     parts += [p for p in (jobs_part, decide_part) if p]
-    return parts, reminded, {"due": len(due), "jobs": n_jobs, "decide": n_decide}
+    reading, rcounts, question = _reading_parts(conn, base, now)
+    parts += reading
+    return parts, reminded, {"due": len(due), "jobs": n_jobs, "decide": n_decide, **rcounts}, question
+
+
+# --- the reading habit: question of the day, what the document gained, nudges ------------------------------------
+
+def _plural(n: int, word: str) -> str:
+    return f"{n} {word}{'' if n == 1 else 's'}"
+
+
+def _links_list(heading: str, lines: list[tuple[str, str | None]], note: str | None = None):
+    """A section whose entries are (text, link or None)."""
+    nl = chr(10)
+    text = heading.upper() + nl + (note + nl if note else "") + nl.join(f"- {t}" + (f"{nl}  {u}" if u else "") for t, u in lines)
+    htm = (f'<h3 style="margin:18px 0 6px">{html.escape(heading)}</h3>' + (f"<p>{html.escape(note)}</p>" if note else "") + "<ul>"
+           + "".join("<li>" + (f'<a href="{html.escape(u)}">{html.escape(t)}</a>' if u else html.escape(t)) + "</li>" for t, u in lines)
+           + "</ul>")
+    return text, htm
+
+
+def _reading_parts(conn, base: str, now: int):
+    """(parts, counts, question). Everything is true or absent: no block is written when it has nothing to say."""
+    parts, counts = [], {}
+    doc = learn.read_doc(conn)
+    today = datetime.fromtimestamp(now, TZ).date()
+    day = local_day(now)
+
+    nudges = []
+    batch = learn.batch_waiting(conn)
+    if batch:
+        nudges.append((f"{_plural(batch, 'post')} waiting to be added to the document", f"{base}/Knowledge"))
+    inbox, oldest = learn.inbox_waiting(conn, now)
+    if inbox:
+        age = "oldest saved today" if oldest == 0 else f"oldest {_plural(oldest, 'day')}"
+        nudges.append((f"{_plural(inbox, 'post')} in the Inbox, {age}", f"{base}/Inbox?mode=triage"))
+    outdated = learn.outdated_count(conn, doc, today)
+    if outdated:
+        nudges.append((f"{_plural(outdated, 'time-sensitive point')} may be outdated", f"{base}/Knowledge"))
+    if nudges:
+        parts.append(("nudges", *_links_list("Waiting for you", nudges)))
+    counts.update(batch=batch, inbox=inbox, outdated=outdated)
+
+    since = learn.last_sent_at(conn, "daily", day) or now - 86400
+    gained = learn.gained_since(conn, since)
+    counts["gained"] = gained["posts"]
+    if gained["posts"]:
+        note = f"{_plural(gained['posts'], 'post')} added to the document since your last email."
+        parts.append(("gained", *_links_list("What the document gained", [(n, f"{base}/Knowledge?topic={tid}") for tid, n in gained["topics"]],
+                                             note)))
+
+    question = learn.pick_question(conn, doc)
+    if question:
+        link = f"{base}/Knowledge?topic={question['topic_id']}"
+        nl = chr(10)
+        text = f"LEARN: INTERVIEW QUESTION OF THE DAY{nl}{question['heading']}: {question['text']}{nl}Read the topic: {link}"
+        htm = ('<h3 style="margin:18px 0 6px">Learn: interview question of the day</h3>'
+               f'<p style="margin:4px 0"><b>{html.escape(question["heading"])}</b><br>{html.escape(question["text"])}</p>'
+               f'<p><a href="{html.escape(link)}">Read the topic</a></p>')
+        parts.append(("learn", text, htm))
+    counts["question"] = bool(question)
+    return parts, counts, question
+
 
 
 def _wrap(title: str, parts, base: str) -> tuple[str, str]:
@@ -189,16 +286,18 @@ def _wrap(title: str, parts, base: str) -> tuple[str, str]:
 
 
 def build_daily(conn, now: int, base_url: str, resume_hash: str | None = None) -> Digest | None:
-    """None when there is nothing due, no job worth applying to and nothing to decide."""
-    parts, reminded, counts = _sections(conn, base_url.rstrip("/"), now, resume_hash)
+    """None when there is nothing due, no job worth applying to, nothing to decide and nothing waiting or to learn."""
+    parts, reminded, counts, question = _sections(conn, base_url.rstrip("/"), now, resume_hash)
     if not parts:
         return None
     d = datetime.fromtimestamp(now, TZ)
     bits = [f"{counts['due']} due" if counts["due"] else "", f"{counts['jobs']} jobs" if counts["jobs"] else "",
-            f"{counts['decide']} to decide" if counts["decide"] else ""]
+            f"{counts['decide']} to decide" if counts["decide"] else "", f"{counts['inbox']} in Inbox" if counts["inbox"] else "",
+            f"{counts['batch']} to add" if counts["batch"] else "", "question" if counts["question"] else ""]
     title = f"ContentPilot · {d:%a} {d.day} {d:%b}"
     text, htm = _wrap(title, parts, base_url.rstrip("/"))
-    return Digest("daily", f"{title}: " + ", ".join(b for b in bits if b), text, htm, reminded, counts)
+    subject = f"{title}: " + ", ".join(b for b in bits if b)
+    return Digest("daily", subject, text, htm, reminded, counts, question=question)
 
 
 def week_numbers(conn, now: int) -> dict:
@@ -237,15 +336,54 @@ def build_weekly(conn, now: int, base_url: str, resume_hash: str | None = None) 
            + "".join(f"<li>{k}: <b>{c}</b></li>" for k, c in open_types) + "</ul>")
     jobs_part, n_jobs = _jobs_part(conn, base, now, resume_hash)
     decide_part, n_decide = _decide_part(conn, base, now)
-    parts = [("week", text, htm)] + [p for p in (jobs_part, decide_part) if p]
+    know_part, _ = _week_knowledge_part(conn, now)
+    disk, low = _disk_line(now)
+    disk_part = [("disk", "DISK\n" + disk, f"<p style='color:{'#b00020' if low else '#666'}'>{html.escape(disk)}</p>")] if low else []
+    parts = [("week", text, htm), know_part] + [p for p in (jobs_part, decide_part) if p] + disk_part
     d = datetime.fromtimestamp(now, TZ)
     title = f"ContentPilot weekly summary · {d.day} {d:%b}"
     t, h = _wrap(title, parts, base)
     return Digest("weekly", title, t, h, [], {"decide": n_decide, "jobs": n_jobs})
 
 
+def _week_knowledge_part(conn, now: int):
+    k = learn.week_knowledge(conn, now)
+    lines = [f"This week: {_plural(k['added'], 'post')} added to Knowledge, {k['incorporated']} incorporated."]
+    lines.append("Topics that grew: " + (", ".join(k["grew"]) if k["grew"] else "none") + ".")
+    lines.append("Topics still empty: " + (", ".join(k["empty"]) if k["empty"] else "none") + ".")
+    text = "KNOWLEDGE THIS WEEK\n" + "\n".join(lines)
+    htm = '<h3 style="margin:18px 0 6px">Knowledge this week</h3>' + "".join(f"<p style='margin:4px 0'>{html.escape(x)}</p>" for x in lines)
+    return ("knowledge", text, htm), k
+
+
+def _disk_line(now: int) -> tuple[str, bool]:
+    path = db._DB_PATH
+    free = backup_lib.free_gb(path)
+    low = backup_lib.low_disk(path)
+    return (f"Disk: {free:.1f} GB free" + (" - LOW, under 2 GB: clear old backups or logs on the VM." if low else "."), low)
+
+
+def build_backup(conn, now: int, base_url: str, resume_hash: str | None = None) -> Digest:
+    """The weekly backup email: the knowledge document and two small CSVs. Never the database, never resume text or keys."""
+    base = base_url.rstrip("/")
+    files, skipped = learn.backup_attachments(conn)
+    d = datetime.fromtimestamp(now, TZ)
+    disk, low = _disk_line(now)
+    lines = ["Attached: " + ", ".join(n for n, _, _ in files) + ".",
+             "The database itself is not attached; use Download backup in the app for a full copy.", disk]
+    if skipped:
+        lines.insert(1, "Skipped because it was over 15 MB: " + ", ".join(skipped) + ".")
+    title = f"ContentPilot weekly backup · {d.day} {d:%b}"
+    text = title + chr(10) + "=" * len(title) + chr(10) * 2 + chr(10).join(lines) + f"{chr(10)}{chr(10)}Open ContentPilot: {base}/"
+    htm = (f'<div style="font-family:Arial,sans-serif;max-width:640px"><h2>{html.escape(title)}</h2>'
+           + "".join(f"<p style='margin:6px 0'>{html.escape(x)}</p>" for x in lines)
+           + f'<p><a href="{html.escape(base)}/">Open ContentPilot</a></p></div>')
+    return Digest("backup", title + (" · low disk" if low else ""), text, htm, [], {"attached": len(files), "skipped": len(skipped), "low_disk": low},
+                  attachments=files)
+
+
 def build(kind: str, conn, now: int, base_url: str, resume_hash: str | None = None) -> Digest | None:
-    return (build_daily if kind == "daily" else build_weekly)(conn, now, base_url, resume_hash)
+    return {"daily": build_daily, "weekly": build_weekly, "backup": build_backup}[kind](conn, now, base_url, resume_hash)
 
 
 # --- the once-per-day guard ---------------------------------------------------------
@@ -271,7 +409,8 @@ def is_due(kind: str, now: int) -> bool:
     d = datetime.fromtimestamp(now, TZ)
     if kind == "daily":
         return (d.hour, d.minute) >= DAILY_AT
-    return d.weekday() == WEEKLY_AT[0] and (d.hour, d.minute) >= WEEKLY_AT[1:]
+    at = BACKUP_AT if kind == "backup" else WEEKLY_AT
+    return d.weekday() == at[0] and (d.hour, d.minute) >= at[1:]
 
 
 def deliver(conn, kind: str, now: int | None = None, *, base_url: str | None = None, resume_hash: str | None = None,
@@ -306,6 +445,8 @@ def deliver(conn, kind: str, now: int | None = None, *, base_url: str | None = N
             conn.executemany("UPDATE post_state SET reminders_sent = reminders_sent + 1 WHERE source_id = ?",
                              [(i,) for i in digest.reminded_ids])
         _finish(conn, kind, day, "sent", len(digest.reminded_ids), None, now)
+        if digest.question:
+            learn.record_question(conn, digest.question, day, now)
         conn.commit()
         return {"kind": kind, "status": "sent", "day": day, "subject": digest.subject, "counts": digest.counts}
     except Exception as exc:
@@ -317,9 +458,10 @@ _warned: set[str] = set()
 
 
 def run_scheduled(conn, now: int | None = None, **kw) -> list[dict]:
-    """Called by the worker every few minutes: the daily email from 07:30 and the Sunday summary from 18:00."""
+    """Called by the worker every few minutes: the daily email from 07:30, the Sunday summary from 18:00 and the
+    weekly backup email (document and two CSVs) from 18:10."""
     out = []
-    for kind in ("daily", "weekly"):
+    for kind in KINDS:
         res = deliver(conn, kind, now, **kw)
         if res["status"] == "not_configured":
             key = f"{res['day']}"

@@ -140,10 +140,12 @@ def test_empty_day_sends_nothing_and_is_not_retried(conn):
     assert conn.execute("SELECT status FROM digest_log").fetchone()[0] == "skipped"
 
 
-def test_future_due_post_alone_sends_nothing(conn):
+def test_future_due_post_alone_is_not_listed_as_due_and_only_adds_the_inbox_nudge(conn):
     add_post(conn, 1, "learning", due=FRI + 2 * DAY)
     s = Sender()
-    assert digest.deliver(conn, "daily", FRI, sender=s, env=ENV)["status"] == "nothing_to_send"
+    assert digest.deliver(conn, "daily", FRI, sender=s, env=ENV)["status"] == "sent"      # Sprint 7a: the Inbox nudge is true
+    text = s.sent[0][1].text
+    assert "DUE TODAY" not in text and "1 post in the Inbox" in text and s.sent[0][1].reminded_ids == []
 
 
 def test_missing_gmail_settings_skips_without_crashing(conn, capsys):
