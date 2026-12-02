@@ -144,16 +144,37 @@ Existing Prep posts and `data/notes.md` come across once with `python -m scripts
 database up first and can be re-run). To try the whole round trip without touching real data, use a scratch
 database and `python -m scripts.v3_knowledge_sample --load --tag` (14 sample posts, no API call).
 
+## Phone, tablet, backups and the reading habit (Sprint 7a)
+
+ContentPilot works from an Android phone or tablet over Tailscale with the laptop off. Install steps and how to test
+a share are in [docs/PHONE_SETUP.md](docs/PHONE_SETUP.md).
+
+- **Share target:** confirmation screen with Add to Knowledge now (topic chips), Open in ContentPilot and Share
+  another; a repeat share says "Already saved"; a post behind a login is kept and you can paste its text.
+- **Triage mode** on the Inbox (`?mode=triage`): one post at a time, thumb-sized buttons, "37 left · 12 done today".
+- **Knowledge, Read tab:** one topic at a time, keyword search, each `[P12]` links to the original post.
+- **Backups, no cost:** nightly gzipped copy (7 daily + 4 weekly, 500 MB cap, one journal line per run); a weekly
+  email with the knowledge document and two small CSVs (never the database); **Download backup** on Home and in
+  Knowledge, Settings; a free-disk warning under 2 GB. Check any copy with
+  `python -m scripts.restore_check --file <backup>`. Paid options (a disk snapshot, a storage bucket) are not used.
+- **Daily email as a nudge:** interview question of the day (no repeats until all were shown), what the document
+  gained, nudges only when true, jobs with their Fit rank. `python -m scripts.send_digest --check` validates the
+  four Gmail settings and sends one labelled test email.
+- **Open PostPilot ↗** on every post idea, one shared link builder; `python -m scripts.v3_postpilot_link_check`.
+
+Details for the VM (backup policy, restore line, digest settings) are in `deploy/README-vm.md`.
+
 ## Deploy on a small VM (private, over Tailscale)
 
 `deploy/README-vm.md` has every command: install (`bash deploy/install.sh`), `tailscale serve`
 for private HTTPS, the systemd services (web, API + Android share target, worker), nightly
 backups, and the laptop job that pushes LinkedIn saved posts to the VM.
 
-Restore a backup on the VM (one line; pick the file from `ls ~/contentpilot-backups`):
+Restore a backup on the VM (one line; pick the file from `ls ~/contentpilot-backups`; check it first with
+`python -m scripts.restore_check --file <backup>`):
 
 ```bash
-sudo systemctl stop contentpilot-web contentpilot-api contentpilot-worker && cp ~/contentpilot-backups/contentpilot-YYYYMMDD-HHMMSS.sqlite3 ~/ContentPilot/data/contentpilot.sqlite3 && rm -f ~/ContentPilot/data/contentpilot.sqlite3-wal ~/ContentPilot/data/contentpilot.sqlite3-shm && sudo systemctl start contentpilot-web contentpilot-api contentpilot-worker
+sudo systemctl stop contentpilot-web contentpilot-api contentpilot-worker && gunzip -c ~/contentpilot-backups/contentpilot-YYYYMMDD-HHMMSS.sqlite3.gz > ~/ContentPilot/data/contentpilot.sqlite3 && rm -f ~/ContentPilot/data/contentpilot.sqlite3-wal ~/ContentPilot/data/contentpilot.sqlite3-shm && sudo systemctl start contentpilot-web contentpilot-api contentpilot-worker
 ```
 
 ## Screenshots

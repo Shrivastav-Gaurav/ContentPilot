@@ -16,7 +16,7 @@ Laptop scan (every 6 h) ─▶ https://postpilot-vm.tail7aeda9.ts.net/api/ingest
      /            -> contentpilot-web    Streamlit  127.0.0.1:8502
      /api /share /manifest.json /sw.js /pwa -> contentpilot-api  uvicorn  127.0.0.1:8601
                      contentpilot-worker (triage + embedding sweep, daily rules)
-     data/contentpilot.sqlite3 ── nightly 03:30 ──▶ /home/contentpilot/contentpilot-backups (7 days)
+     data/contentpilot.sqlite3 ── nightly 03:30 ──▶ /home/contentpilot/contentpilot-backups (7 daily + 4 weekly, gzipped, 500 MB cap)
 
 PostPilot (unchanged): postpilot + postpilot-web, http://100.78.225.111:4000
 ```
@@ -76,14 +76,49 @@ Settings persist across reboots. Remove ContentPilot's serving entirely with
 Memory: each ContentPilot unit has `MemoryHigh`/`MemoryMax` (web 280/380 MB, api and worker 150/220 MB)
 and `OOMScoreAdjust=500`, so under pressure the kernel throttles or kills ContentPilot, not PostPilot.
 
+### Backups: policy, restore, and how to confirm one is good
+
+**Policy (Sprint 7a).** Every night at 03:30 the backup unit writes one gzipped, consistent copy of the database
+(`contentpilot-YYYYMMDD-HHMMSS.sqlite3.gz`, SQLite's online backup API, checked with `PRAGMA integrity_check`)
+to `/home/contentpilot/contentpilot-backups`. It keeps the newest copy of each of the last **7 days** plus the
+newest copy of each of the last **4 Sundays**, and the folder is capped at **500 MB**: if the cap would be
+exceeded the oldest weekly copies go first (then the oldest daily ones, never the newest) and the line says so.
+Each run writes one line to the journal, for example `backup ok, 3.1 MB, 11 kept, folder 34 MB`; a failure exits
+non-zero so `systemctl status contentpilot-backup` shows it as failed.
+
+```bash
+sudo journalctl -u contentpilot-backup -n 5 --no-pager      # the one line per night
+```
+
+Copies that live somewhere other than this VM, at no cost:
+
+- **Sunday ~18:10 IST: the weekly backup email** to `DIGEST_TO`: the knowledge document (`.md`) and two small CSVs
+  (knowledge items: post id, topics, state, revision; saved posts: id, URL, type, status). The database itself,
+  resume text and keys are never attached. An attachment over 15 MB is skipped and the email says so. The email
+  also states the free disk space.
+- **Download backup** (Home page, and Knowledge, Settings): a fresh gzipped copy of the whole database, made when
+  you press it. Save it to the phone or laptop whenever you like. Only reachable on the tailnet.
+- Free disk: `/api/health` shows `free_disk_gb` and `low_disk`; the Home page warns under 2 GB.
+
+Paid options, not set up and not needed: a disk snapshot from the VM provider, or a Cloud Storage bucket.
+
+**How to confirm a backup is good** (opens it read-only, never touches the live database):
+
+```bash
+sudo -u contentpilot -H bash -c 'cd ~/ContentPilot && venv/bin/python -m scripts.restore_check --file ~/contentpilot-backups/$(ls -1 ~/contentpilot-backups | tail -1)'
+```
+
+It prints `BACKUP GOOD` with the post count, knowledge items and document revision, or `BACKUP NOT GOOD` and the
+reason (damaged gzip, not a database, failed integrity check). Run it on a downloaded copy the same way.
+
 ### Restore a backup (one line)
 
 ```bash
-sudo systemctl stop contentpilot-web contentpilot-api contentpilot-worker && sudo -u contentpilot cp /home/contentpilot/contentpilot-backups/contentpilot-YYYYMMDD-HHMMSS.sqlite3 /home/contentpilot/ContentPilot/data/contentpilot.sqlite3 && sudo rm -f /home/contentpilot/ContentPilot/data/contentpilot.sqlite3-wal /home/contentpilot/ContentPilot/data/contentpilot.sqlite3-shm && sudo systemctl start contentpilot-web contentpilot-api contentpilot-worker
+sudo systemctl stop contentpilot-web contentpilot-api contentpilot-worker && gunzip -c /home/contentpilot/contentpilot-backups/contentpilot-YYYYMMDD-HHMMSS.sqlite3.gz | sudo -u contentpilot tee /home/contentpilot/ContentPilot/data/contentpilot.sqlite3 > /dev/null && sudo rm -f /home/contentpilot/ContentPilot/data/contentpilot.sqlite3-wal /home/contentpilot/ContentPilot/data/contentpilot.sqlite3-shm && sudo systemctl start contentpilot-web contentpilot-api contentpilot-worker
 ```
 
-Pick the file with `sudo ls /home/contentpilot/contentpilot-backups`. Backups use SQLite's online
-backup API (same as `sqlite3 .backup`) and are checked with `PRAGMA integrity_check`.
+Pick the file with `sudo ls /home/contentpilot/contentpilot-backups` and check it first with `restore_check`. Older
+copies made before Sprint 7a end in `.sqlite3` (not gzipped): use `cp` for those instead of `gunzip -c`.
 
 ## 4. The API
 
@@ -161,11 +196,32 @@ sudo -u contentpilot -H bash -c 'cd ~/ContentPilot && venv/bin/python -m scripts
 sudo journalctl -u contentpilot-worker -b --no-pager | grep -i digest
 ```
 
-**What goes in the daily email** (a section is left out when empty; nothing at all is sent if all are empty):
+**What goes in the daily email** (a section is left out when empty; nothing at all is sent if all are empty, see also
+the Sprint 7a paragraph below):
 due today / overdue posts (max 10, most overdue first, grouped by type); the top 3 jobs to apply to (existing
 fit scores, posted in the last 60 days, not applied / deferred / not a fit; nothing is re-scored); and
 "Decide". The Sunday summary has the week's numbers (added, filed/done, archived, dismissed, jobs applied and
 deferred, open by type), the top 3 jobs and "Decide".
+
+**Sprint 7a: the email as a reading nudge.** Still no model and no API call. The daily email also has, each only
+when true: **Waiting for you** (posts in the Knowledge batch, posts in the Inbox with the age of the oldest and a
+link to Triage mode, time-sensitive points that may be outdated); **What the document gained** since the last email
+(posts incorporated, and each topic that changed as a link to the Knowledge Read tab); and **Learn: interview
+question of the day**, taken from the Interview angle points and rotated so none repeats until every one was shown
+(shown ones are kept in `digest_questions`; a question counts only once the email was actually sent). Jobs show
+"Fit rank #n". The subject stays short and carries the counts ("Fri 27 Nov: 2 jobs, 37 in Inbox, question"). The
+Sunday summary adds "This week: N posts added to Knowledge, N incorporated, topics that grew, topics still empty"
+and a low-disk line. A **weekly backup email** (Sunday 18:10) follows the summary (see Backups above), with the same
+once-a-day guard and 30-minute retry. All links use `APP_BASE_URL`.
+
+```bash
+# validate the four settings and send ONE clearly labelled test email; prints exactly what is missing
+sudo -u contentpilot -H bash -c 'cd ~/ContentPilot && venv/bin/python -m scripts.send_digest --check'
+# same checks, sends nothing
+sudo -u contentpilot -H bash -c 'cd ~/ContentPilot && venv/bin/python -m scripts.send_digest --check --no-send'
+# what the weekly backup email would carry
+sudo -u contentpilot -H bash -c 'cd ~/ContentPilot && venv/bin/python -m scripts.send_digest --dry-run --kind backup'
+```
 
 **Two ignored reminders.** Each time a post is listed in the *due* section, `post_state.reminders_sent` goes up
 by one; any action you take on it sets it back to 0. At 2 it leaves the due list and shows up under "Decide" in
@@ -177,7 +233,10 @@ Nothing is dismissed automatically. The jobs list is not counted, so a good job 
 idempotent (a post already saved is not appended twice).
 
 **PostPilot hand-off (post ideas).** "Send to PostPilot" records the hand-off once (a second click says
-already sent), then **Open PostPilot** opens `http://100.78.225.111:4000/?tab=approvals&idea=<text>` in a new
+already sent). **Open PostPilot ↗** is also on every post idea (Inbox, Triage mode, the Done log entry for a sent
+post and Search results); one helper builds the link and the original post's text rides in the `#src=` fragment,
+which never reaches a server. `python -m scripts.v3_postpilot_link_check` prints each link's parts and flags any
+over 8,000 characters. It opens `http://100.78.225.111:4000/?tab=approvals&idea=<text>` in a new
 tab. PostPilot pre-fills "What to post about?" and does nothing until you press Generate; the text is the post's
 title plus its suggested angle, URL-encoded and cut to 500 characters (PostPilot caps at 600) with a visible note
 when shortened. It needs the one-line `server/public/app.js` change in the PostPilot repo (branch
@@ -245,3 +304,24 @@ daily cap is still `api.daily_cap_usd`. Spend per call is in `python -m scripts.
 again (nothing is noted twice); (2) Run batch: read the estimate, press Run, watch the status, check the revision went
 up by one and only the sent posts moved; (3) Restore previous twice in a row. To check a real model against the test
 set: `python -m scripts.v3_knowledge_eval --run` on an empty scratch database (it spends a few cents).
+
+## 10. Phone and tablet (Sprint 7a)
+
+One page for the phone steps: `docs/PHONE_SETUP.md` (install from Chrome, test a share, what to do if ContentPilot
+is missing from the Share menu). There is no new service, no new environment variable and no new dependency.
+Migration 13 applies by itself on the first start (it adds the `backup` mail kind to `digest_log` and the
+`digest_questions` table; existing rows are kept).
+
+- **Share from the phone** (`/share`): after a share you get the title, "Added to Inbox" and three big buttons:
+  Add to Knowledge now (topic chips from the cheap tagger, one tap to confirm, same `add_to_knowledge` call as the
+  Inbox), Open in ContentPilot, Share another. Sharing a link twice says "Already saved". A post behind a login is
+  kept as a link (fetch status `blocked`, not yet in the Inbox) and the screen offers **Paste the text**.
+  `GET /api/health` now includes `share_target`, `free_disk_gb` and `low_disk`.
+- **Triage mode:** Inbox, switch on *Triage mode* or open `/Inbox?mode=triage`. One post at a time with
+  Add to Knowledge, Dismiss, Mark read, Later (this session only, writes nothing) and the type button.
+- **Read tab:** Knowledge opens on **Read**: pick a topic (or open `/Knowledge?topic=<id>`, the link in the email),
+  For a TPM and Interview angle are open, the rest collapsed, `[P12]` links to the original post, and the search box
+  filters across topics.
+- **Jobs:** a compact ranked list at the top (Fit rank, role, company, your status, reason and Apply link on tap).
+- **Restore check and backups:** see section 3.
+
