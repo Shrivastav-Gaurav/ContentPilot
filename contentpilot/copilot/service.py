@@ -248,7 +248,11 @@ def keep_post(conn, source_id: int, now: int | None = None) -> None:
 
 
 def move_back_to_inbox(conn, source_id: int, now: int | None = None) -> None:
-    """Undo from the Done log: post is open again with a fresh due date; history kept."""
+    """Undo from the Done log: post is open again with a fresh due date; history kept.
+
+    A post added to Knowledge leaves the batch if it is still pending; once it is in the document, no undo."""
+    from contentpilot.copilot import knowledge_service
+    knowledge_service.release_item(conn, source_id)
     now = _now(now)
     row = conn.execute("SELECT post_type FROM post_state WHERE source_id = ?", (source_id,)).fetchone()
     due = rules.reopen_due(row["post_type"] if row else None, now, load_rules(conn))
@@ -390,8 +394,10 @@ def home_counts(conn, now: int | None = None, tz=None) -> dict:
         "AND action NOT IN ('move_back', 'apply_pack_copied', 'job_status', 'keep') "
         "AND COALESCE(destination, '') NOT LIKE 'automatic:%'", (rules.start_of_week(now, tz),)
     ).fetchone()["n"]
+    from contentpilot.copilot import knowledge_service
     return {"open_by_type": open_by_type, "open_total": sum(open_by_type.values()),
-            "overdue": overdue, "done_this_week": done_week}
+            "overdue": overdue, "done_this_week": done_week,
+            "knowledge_pending": knowledge_service.pending_counts(conn)["batch"]}
 
 
 # --- 6. new posts and the notes file ------------------------------------------
