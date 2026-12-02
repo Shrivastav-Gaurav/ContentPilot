@@ -106,6 +106,8 @@ with tab_doc:
             st.markdown(doc.appendix)
     st.button("Restore previous", disabled=view["backups"] == 0, on_click=confirm_restore,
               help=None if view["backups"] else "No earlier version yet.")
+    if view["backups"]:
+        st.caption("Restoring again goes back one more version and can remove earlier posts from the document.")
 
 # --- (b) the pending batch ----------------------------------------------------------------------------------------
 
