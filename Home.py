@@ -29,6 +29,9 @@ if backup.low_disk(db._DB_PATH):
     st.warning(f"Disk space is low: {backup.free_gb(db._DB_PATH):.1f} GB free (warning under "
                f"{backup.LOW_DISK_BYTES // 1024 ** 3} GB). Old backups or logs may need clearing.")
 
+if counts["needs_text"]:
+    st.info(f"{counts['needs_text']} saved link(s) need their text pasted. Open the Inbox.")
+
 c1, c2, c3, c4 = st.columns(4)
 c1.metric("Open", counts["open_total"])
 c2.metric("Overdue", counts["overdue"])

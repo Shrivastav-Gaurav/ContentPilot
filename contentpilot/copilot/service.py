@@ -396,7 +396,7 @@ def home_counts(conn, now: int | None = None, tz=None) -> dict:
         "AND COALESCE(destination, '') NOT LIKE 'automatic:%'", (rules.start_of_week(now, tz),)
     ).fetchone()["n"]
     from contentpilot.copilot import knowledge_service
-    return {"open_by_type": open_by_type, "open_total": sum(open_by_type.values()),
+    return {"open_by_type": open_by_type, "open_total": sum(open_by_type.values()), "needs_text": len(list_needs_text(conn)),
             "overdue": overdue, "done_this_week": done_week,
             "knowledge_pending": knowledge_service.pending_counts(conn)["batch"]}
 
@@ -1132,6 +1132,23 @@ def save_blocked_stub(conn, url: str, title: str | None = None, now: int | None 
         "VALUES (?, ?, ?, ?, '', ?, ?, 'blocked', 'login wall')",
         ("linkedin" if is_linkedin(canonical) else "article", canonical, canonical, ((title or "").strip() or None), now, now))
     return cur.lastrowid
+
+
+def list_needs_text(conn) -> list[dict]:
+    """Saved links whose text could not be fetched (fetch status 'blocked', no text yet), newest saved first."""
+    return [dict(r) for r in conn.execute(
+        "SELECT s.id AS source_id, s.canonical_url, s.title, COALESCE(s.saved_at, s.fetched_at) AS saved_ts FROM sources s "
+        "LEFT JOIN post_state ps ON ps.source_id = s.id WHERE s.fetch_status = 'blocked' AND ps.source_id IS NULL "
+        "AND TRIM(COALESCE(s.raw_text, '')) = '' ORDER BY saved_ts DESC, s.id DESC")]
+
+
+def dismiss_needs_text(conn, source_id: int, now: int | None = None) -> None:
+    """Give up on a blocked link: it leaves the list (status 'dismissed') and the Done log records it."""
+    row = conn.execute("SELECT fetch_status FROM sources WHERE id = ?", (source_id,)).fetchone()
+    if row is None or row["fetch_status"] != "blocked":
+        raise ValueError("this link is not waiting for text")
+    conn.execute("UPDATE sources SET fetch_status = 'dismissed' WHERE id = ?", (source_id,))
+    record_action(conn, source_id, "dismiss", destination=None, now=now)
 
 
 def get_source_state(conn, source_id: int) -> dict | None:

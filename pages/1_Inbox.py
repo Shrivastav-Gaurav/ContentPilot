@@ -99,6 +99,31 @@ def do_move_back(source_id: int) -> None:
         _flash("error", f"Could not move it back: {exc}")
 
 
+def do_dismiss_blocked(source_id: int) -> None:
+    try:
+        with service.transaction() as conn:
+            service.dismiss_needs_text(conn, source_id)
+    except Exception as exc:
+        _flash("error", f"Could not dismiss it: {exc}")
+
+
+def render_needs_text() -> None:
+    """Saved links that could not be read (login wall): paste the text to move them into the Inbox, or dismiss."""
+    with service.transaction() as _c:
+        blocked = service.list_needs_text(_c)
+    if not blocked:
+        return
+    with st.container(border=True, key="needs_text"):
+        st.markdown(f"**Needs text ({len(blocked)})**")
+        st.caption("ContentPilot could not read these (login wall). Paste the post text and they join the Inbox.")
+        for b in blocked:
+            sid = b["source_id"]
+            st.markdown(f"[{md(b['title'] or b['canonical_url'])}]({b['canonical_url']})")
+            st.caption(f"Saved {fmt_date(b['saved_ts'])}")
+            st.link_button("Paste the text", f"/share/paste?id={sid}", width="stretch", key=f"paste_{sid}")
+            st.button("Dismiss", key=f"nt_dismiss_{sid}", on_click=do_dismiss_blocked, args=(sid,), width="stretch")
+
+
 # --- Triage mode: one post at a time (phone friendly) ------------------------------------------------------------
 # Every button calls the same service function the normal Inbox uses. "Later" only hides the post for this session.
 
@@ -161,6 +186,7 @@ if triage_on:
         kind, text = st.session_state.flash
         getattr(st, kind)(text.replace("$", r"\$"))
         st.session_state.flash = None
+    render_needs_text()
     last = st.session_state.tri_last
     if last and last[1] == "send_postpilot":
         st.success("Sent to PostPilot. Open it to write the post.")
@@ -256,6 +282,8 @@ if st.session_state.flash:
     kind, text = st.session_state.flash
     getattr(st, kind)(text.replace("$", r"\$"))  # "$0.10 … $0.25" would render as LaTeX
     st.session_state.flash = None
+
+render_needs_text()
 
 # --- Keep or dismiss? (posts that were in the daily email twice with no action) ----------
 

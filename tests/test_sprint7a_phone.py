@@ -315,3 +315,59 @@ def test_jobs_top_is_a_compact_ranked_list_without_a_dataframe(seeded):
     assert len(apply_links) >= 2 and all(e.proto.url.startswith("https://li/") for e in apply_links)
     page = open(os.path.join(ROOT, "pages", "4_Jobs.py"), encoding="utf-8").read()
     assert "st.dataframe" not in page                                                                                       # the fit scoring and Apply pack code are untouched
+
+
+# --- blocked links: "Needs text" ---------------------------------------------------------------------------------------
+
+def make_blocked(title="Login wall post"):
+    c = db.get_connection()
+    sid = service.save_blocked_stub(c, "https://www.linkedin.com/posts/walled-1", title)
+    c.commit()
+    c.close()
+    return sid
+
+
+def test_blocked_stub_is_listed_in_inbox_and_triage_and_leaves_after_pasting(seeded, monkeypatch):
+    sid = make_blocked()
+    for query in (None, {"mode": "triage"}):
+        at = run("pages/1_Inbox.py", query)
+        assert any("Needs text (1)" in m.value for m in at.markdown)
+        assert any(e.proto.label == "Paste the text" and e.proto.url == f"/share/paste?id={sid}" for e in at.get("link_button"))
+    c = db.get_connection()
+    assert service.home_counts(c)["needs_text"] == 1
+    from contentpilot.copilot import triage
+    llm = lambda s, u: ('{"items": [{"id": %d, "post_type": "learning", "summary": "s", "suggested_action": "a", "topics": ["t"]}]}' % sid, {"cost": 0.0})
+    service.save_pasted_text(c, sid, "We run launch reviews every week with named owners.", llm=llm)
+    c.commit()
+    assert service.list_needs_text(c) == []
+    c.close()
+    assert not any("Needs text" in m.value for m in run("pages/1_Inbox.py").markdown)
+
+
+def test_dismissing_a_blocked_link_removes_it_and_is_logged(seeded):
+    sid = make_blocked()
+    at = run("pages/1_Inbox.py")
+    at.button(key=f"nt_dismiss_{sid}").click()
+    at = run(None, at=at)
+    assert not any("Needs text" in m.value for m in at.markdown)
+    c = db.get_connection()
+    assert c.execute("SELECT action FROM actions WHERE source_id = ?", (sid,)).fetchone()[0] == "dismiss"
+    c.close()
+
+
+def test_home_shows_the_count_only_when_positive(seeded):
+    assert not any("need their text" in i.value for i in run("Home.py").info)
+    make_blocked()
+    assert any("1 saved link(s) need their text" in i.value for i in run("Home.py").info)
+
+
+def test_digest_nudge_only_when_needs_text_is_positive(seeded):
+    from contentpilot.copilot import digest
+    c = db.get_connection()
+    now = int(time.time())
+    d = digest.build_daily(c, now, "https://app.example.ts.net")
+    assert "need their text" not in (d.text if d else "")
+    make_blocked()
+    d = digest.build_daily(c, now, "https://app.example.ts.net")
+    assert "1 saved link needs their text pasted" in d.text and d.counts["needs_text"] == 1 and "1 need text" in d.subject
+    c.close()

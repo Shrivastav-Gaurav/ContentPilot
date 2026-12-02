@@ -241,6 +241,10 @@ def _reading_parts(conn, base: str, now: int):
     day = local_day(now)
 
     nudges = []
+    needs_text = len(service.list_needs_text(conn))
+    if needs_text:
+        nudges.append((f"{_plural(needs_text, 'saved link')} need{'s' if needs_text == 1 else ''} their text pasted",
+                       f"{base}/Inbox?mode=triage"))
     batch = learn.batch_waiting(conn)
     if batch:
         nudges.append((f"{_plural(batch, 'post')} waiting to be added to the document", f"{base}/Knowledge"))
@@ -253,7 +257,7 @@ def _reading_parts(conn, base: str, now: int):
         nudges.append((f"{_plural(outdated, 'time-sensitive point')} may be outdated", f"{base}/Knowledge"))
     if nudges:
         parts.append(("nudges", *_links_list("Waiting for you", nudges)))
-    counts.update(batch=batch, inbox=inbox, outdated=outdated)
+    counts.update(batch=batch, inbox=inbox, outdated=outdated, needs_text=needs_text)
 
     since = learn.last_sent_at(conn, "daily", day) or now - 86400
     gained = learn.gained_since(conn, since)
@@ -293,7 +297,7 @@ def build_daily(conn, now: int, base_url: str, resume_hash: str | None = None) -
     d = datetime.fromtimestamp(now, TZ)
     bits = [f"{counts['due']} due" if counts["due"] else "", f"{counts['jobs']} jobs" if counts["jobs"] else "",
             f"{counts['decide']} to decide" if counts["decide"] else "", f"{counts['inbox']} in Inbox" if counts["inbox"] else "",
-            f"{counts['batch']} to add" if counts["batch"] else "", "question" if counts["question"] else ""]
+            f"{counts['batch']} to add" if counts["batch"] else "", f"{counts['needs_text']} need text" if counts["needs_text"] else "", "question" if counts["question"] else ""]
     title = f"ContentPilot · {d:%a} {d.day} {d:%b}"
     text, htm = _wrap(title, parts, base_url.rstrip("/"))
     subject = f"{title}: " + ", ".join(b for b in bits if b)
