@@ -668,3 +668,22 @@ def test_a_non_linkedin_article_is_left_intact():
 def test_tracking_parameters_and_sign_in_links_are_stripped_but_real_links_stay():
     out = ks.clean_extracted_text("Read https://a.com/x?utm_source=z&id=3 or https://www.linkedin.com/signup?trk=q here")
     assert "https://a.com/x?id=3" in out and "utm_source" not in out and "signup" not in out
+
+
+def test_topic_prompt_says_main_subject_only_and_offers_unsorted(conn):
+    llm = TagLLM(topics=())
+    add(conn, 1, llm=llm)
+    assert len(llm.calls) == 1 and "main subject" in ks.TAG_PROMPT and "answer Unsorted" in ks.TAG_PROMPT
+
+
+def test_an_off_list_topic_is_not_accepted_and_an_unsorted_answer_leaves_the_post_unsorted(conn):
+    off = add(conn, 1, llm=TagLLM(topics=("Cooking",)))                                  # not on the list
+    assert off["topics"] == ["Unsorted"] and ks.get_item(conn, 1)["state"] == "pending"
+    assert [t["name"] for t in ks.get_item(conn, 1)["topics"]] == ["Unsorted"]
+    llm = TagLLM(topics=("Unsorted",))
+    res = add(conn, 2, llm=llm)
+    assert res["topics"] == ["Unsorted"] and len(llm.calls) == 1                         # accepted first time, no retry
+    assert [t["name"] for t in ks.get_item(conn, 2)["topics"]] == ["Unsorted"]
+    mixed = add(conn, 3, llm=TagLLM(topics=("Unsorted", INC)))                           # a real topic beside Unsorted still counts
+    assert mixed["topics"] == [INC]
+    assert ks.pending_counts(conn)["unsorted"] == 2
