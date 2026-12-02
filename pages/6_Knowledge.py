@@ -71,9 +71,51 @@ c2.metric("In next batch", counts["batch"])
 c3.metric("Unsorted", counts["unsorted"])
 c4.metric("Excluded", counts["excluded"])
 
-tab_update, tab_doc, tab_batch, tab_export, tab_import, tab_topics, tab_settings = st.tabs(
-    ["Update", "Document", "Pending batch", "Export for Claude", "Import", "Topics", "Settings"])
+tab_read, tab_update, tab_doc, tab_batch, tab_export, tab_import, tab_topics, tab_settings = st.tabs(
+    ["Read", "Update", "Document", "Pending batch", "Export for Claude", "Import", "Topics", "Settings"])
 
+
+
+# --- (r) read: one topic at a time, phone friendly ----------------------------------------------------------------------
+
+READ_OPEN = ("For a TPM", "Interview angle")        # open by default; the other parts are collapsed
+
+
+def _read_md(b: kn.Bullet, part: str) -> str:
+    return kn.bullet_markdown(b, part, date.today(), view["urls"], view["outdated_days"]).replace("$", r"\$")
+
+
+with tab_read:
+    rd_q = st.text_input("Search the document", key="kn_read_q", placeholder="Search all topics by keyword",
+                         label_visibility="collapsed").strip().lower()
+    rd_content = {tid: sec for tid, sec in doc.sections.items() if any(sec.parts[p] for p in kn.PARTS)}
+    if not rd_content:
+        st.info("The document is empty. Add posts to Knowledge from the Inbox, then update the document from the Update tab.")
+    elif rd_q:
+        rd_hits = [(sec, part, b) for sec in rd_content.values() for part in kn.PARTS for b in sec.parts[part] if rd_q in b.text.lower()]
+        st.caption(f"{len(rd_hits)} point(s) match '{rd_q}'" + (" across all topics" if rd_hits else ""))
+        rd_prev = None
+        for rd_sec, rd_part, rd_b in rd_hits:
+            if rd_sec.topic_id != rd_prev:
+                st.markdown(f"**{md(rd_sec.heading)}**")
+                rd_prev = rd_sec.topic_id
+            st.caption(rd_part)
+            st.markdown(_read_md(rd_b, rd_part))
+    else:
+        rd_names = {tid: sec.heading for tid, sec in rd_content.items()}
+        rd_want = st.query_params.get("topic")
+        rd_ids = list(rd_names)
+        rd_start = rd_ids.index(int(rd_want)) if rd_want and rd_want.isdigit() and int(rd_want) in rd_names else 0
+        rd_picked = st.selectbox("Topic", rd_ids, index=rd_start, format_func=rd_names.get, key="kn_read_topic")
+        rd_sec = rd_content[rd_picked]
+        st.caption(f"Revision {doc.rev} · {len(rd_sec.cited())} source post(s) · points marked ⚠️ may be outdated")
+        for rd_part in kn.PARTS:
+            rd_bullets = rd_sec.parts[rd_part]
+            if not rd_bullets:
+                continue
+            with st.expander(f"{rd_part} ({len(rd_bullets)})", expanded=rd_part in READ_OPEN):
+                for rd_b in rd_bullets:
+                    st.markdown(_read_md(rd_b, rd_part))
 
 # --- (a) the document --------------------------------------------------------------------------------------------
 

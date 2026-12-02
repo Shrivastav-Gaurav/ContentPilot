@@ -288,6 +288,15 @@ def propose_topics(conn, source_id: int, llm: triage.LLM = triage.openrouter_llm
     return [by_name[n.lower()]["id"] for n in res.topics], {"llm_calls": 1, "cost_usd": cost, "from": "model"}
 
 
+def known_topic_suggestion(conn, source_id: int) -> list[int]:
+    """Topic ids already known for a post without spending anything: an earlier answer, or its Prep filing. Read-only;
+    an empty list means 'ask the tagger' (propose_topics)."""
+    by_name = _names_by_lower(conn)
+    cached = service._load_output(conn, TAG_KIND, str(source_id), TAG_VERSION)
+    names = cached["topics"] if cached else [t["name"] for t in service.prep_topics_for_source(conn, source_id)]
+    return [by_name[n.lower()]["id"] for n in names if n.lower() in by_name]
+
+
 def _clean_topic_ids(conn, topic_ids: list[int] | None) -> list[int]:
     valid = {t["id"] for t in list_topics(conn, include_unsorted=False)}
     out = [t for t in dict.fromkeys(topic_ids or []) if t in valid]

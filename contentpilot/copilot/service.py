@@ -401,6 +401,16 @@ def home_counts(conn, now: int | None = None, tz=None) -> dict:
             "knowledge_pending": knowledge_service.pending_counts(conn)["batch"]}
 
 
+def done_today(conn, now: int | None = None, tz=None) -> int:
+    """Posts you acted on since local midnight (the 'N done today' of Triage mode). Automatic filing and bookkeeping
+    actions do not count."""
+    now = _now(now)
+    return conn.execute(
+        "SELECT COUNT(DISTINCT source_id) FROM actions WHERE created_at >= ? AND undone_at IS NULL "
+        "AND action NOT IN ('move_back', 'apply_pack_copied', 'job_status', 'keep') "
+        "AND COALESCE(destination, '') NOT LIKE 'automatic:%'", (rules.start_of_day(now, tz),)).fetchone()[0]
+
+
 # --- 6. new posts and the notes file ------------------------------------------
 
 def add_link(conn, url: str, intent: str | None = None, fetch: Callable | None = None,

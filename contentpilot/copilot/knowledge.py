@@ -299,6 +299,17 @@ def evidence_tag(bullet: Bullet) -> str:
     return "single source" if n == 1 else f"{n} sources"
 
 
+def bullet_markdown(b: Bullet, part: str, today: date, urls: dict[int, str] | None = None,
+                    outdated_days: int = OUTDATED_DAYS) -> str:
+    """One point: text, evidence tag, source date, each [P12] as a link to the original post, the 'May be outdated' flag."""
+    urls = urls or {}
+    cites = " ".join(f"[P{i}]({urls[i]})" if i in urls else f"[P{i}]" for i in b.ids)
+    flag = " ⚠️ **May be outdated**" if is_outdated(b, part, today, outdated_days) else ""
+    checked = f", verified {b.verified}" if b.verified else ""
+    tag = "🟢" if len(b.ids) > 1 else "⚪"
+    return f"- {b.text} — {tag} {evidence_tag(b)}, {b.date}{checked} {cites}{flag}"
+
+
 def section_markdown(section: Section, today: date, urls: dict[int, str] | None = None,
                      outdated_days: int = OUTDATED_DAYS) -> str:
     """One section for the page: evidence tags, linked citations, the 'May be outdated' flag."""
@@ -310,11 +321,7 @@ def section_markdown(section: Section, today: date, urls: dict[int, str] | None 
             continue
         out.append(f"**{name}**")
         for b in bullets:
-            cites = " ".join(f"[P{i}]({urls[i]})" if i in urls else f"[P{i}]" for i in b.ids)
-            flag = " ⚠️ **May be outdated**" if is_outdated(b, name, today, outdated_days) else ""
-            checked = f", verified {b.verified}" if b.verified else ""
-            tag = "🟢" if len(b.ids) > 1 else "⚪"
-            out.append(f"- {b.text} — {tag} {evidence_tag(b)}, {b.date}{checked} {cites}{flag}")
+            out.append(bullet_markdown(b, name, today, urls, outdated_days))
         out.append("")
     for i, reason in section.removed:
         out.append(f"<sub>Removed [P{i}]: {html.escape(reason)}</sub>")

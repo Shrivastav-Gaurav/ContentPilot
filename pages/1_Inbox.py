@@ -1,5 +1,6 @@
 """Inbox: open posts, newest saved first by default. Every button writes through the service layer."""
 import time
+from zoneinfo import ZoneInfo
 
 import streamlit as st
 from dotenv import load_dotenv
@@ -96,6 +97,109 @@ def do_move_back(source_id: int) -> None:
         st.session_state.acted.pop(source_id, None)
     except Exception as exc:
         _flash("error", f"Could not move it back: {exc}")
+
+
+# --- Triage mode: one post at a time (phone friendly) ------------------------------------------------------------
+# Every button calls the same service function the normal Inbox uses. "Later" only hides the post for this session.
+
+TZ = ZoneInfo("Asia/Kolkata")
+TYPE_BUTTON = {"job": ("Shortlist", "shortlist", "Job shortlist"), "post_idea": ("Send to PostPilot", "send_postpilot", "PostPilot"),
+               "tool": ("Park", "park", "Parked tools")}
+st.session_state.setdefault("tri_later", [])     # source ids skipped for now; nothing is written for them
+st.session_state.setdefault("tri_last", None)    # (source_id, action) of the last thing done, for the Open PostPilot link
+
+
+def set_mode() -> None:
+    if st.session_state.triage_mode:
+        st.query_params["mode"] = "triage"
+    elif "mode" in st.query_params:
+        del st.query_params["mode"]
+
+
+triage_on = st.toggle("Triage mode: one post at a time", value=st.query_params.get("mode") == "triage", key="triage_mode",
+                      on_change=set_mode, help="Clear the backlog from your phone. Also reachable at /Inbox?mode=triage")
+
+
+def tri_act(source_id: int, action: str, destination: str | None) -> None:
+    do_action(source_id, action, destination)
+    st.session_state.tri_last = (source_id, action)
+
+
+def tri_later(source_id: int) -> None:
+    st.session_state.tri_later.append(source_id)
+
+
+def tri_show_skipped() -> None:
+    st.session_state.tri_later = []
+
+
+def tri_suggest(source_id: int) -> None:
+    try:
+        with service.transaction() as conn:
+            ids, _ = ks.propose_topics(conn, source_id)
+            names = {t["id"]: t["name"] for t in ks.list_topics(conn, include_unsorted=False)}
+        st.session_state[f"ktopics_{source_id}"] = [names[i] for i in ids if i in names]
+        if not ids:
+            _flash("info", "No topic fits clearly. Pick one, or Add to Knowledge and it goes to Unsorted.")
+    except Exception as exc:
+        _flash("error", f"Could not suggest topics: {exc}")
+
+
+if triage_on:
+    now = int(time.time())
+    sort, within = sort_filter_controls(now)
+    with service.transaction() as conn:
+        rows = service.list_inbox(conn, now=now)
+        done_count = service.done_today(conn, now, TZ)
+        topic_choices = [t["name"] for t in ks.list_topics(conn, include_unsorted=False)]
+    ordered = listing.apply(rows, sort, within, now)
+    later = set(st.session_state.tri_later)
+    queue = [r for r in ordered if r["source_id"] not in later]
+    skipped = len(ordered) - len(queue)
+    st.markdown(f"**{len(queue)} left · {done_count} done today**" + (f" · {skipped} skipped for now" if skipped else ""))
+    if st.session_state.flash:
+        kind, text = st.session_state.flash
+        getattr(st, kind)(text.replace("$", r"\$"))
+        st.session_state.flash = None
+    last = st.session_state.tri_last
+    if last and last[1] == "send_postpilot":
+        st.success("Sent to PostPilot. Open it to write the post.")
+        with service.transaction() as _c:
+            open_postpilot_button(_c, last[0], "pp_last")
+    if not queue:
+        st.success("Nothing left to triage." if not skipped else "That is all for now.")
+        if skipped:
+            st.button(f"Show the {skipped} skipped post(s) again", on_click=tri_show_skipped, width="stretch")
+        st.stop()
+    r = queue[0]
+    sid = r["source_id"]
+    with st.container(border=True, key=f"tri_{sid}"):
+        tag = listing.open_tag(r, now)
+        st.markdown(" ".join(b for b in (type_badge(r["post_type"]), f":gray-badge[{tag}]" if tag else "") if b))
+        st.markdown(f"### {md(r['display_title'])}")
+        st.caption(f"{md(r['publisher'] or 'Unknown author')} · Published {fmt_date(r['published_at'])} · "
+                   f"Saved {fmt_date(r['saved_ts'])}")
+        if r["summary"]:
+            st.write(md(r["summary"]))
+        if r["suggested_action"]:
+            st.markdown(f"➜ _{md(r['suggested_action'])}_")
+        st.markdown(f"[Open original]({r['canonical_url']})")
+        if r["post_type"] == "post_idea":
+            with service.transaction() as _c:
+                open_postpilot_button(_c, sid, f"pp_{sid}")
+        st.multiselect("Topics for Knowledge (use Suggest topics, or pick; empty = suggested when you add it)",
+                       topic_choices, key=f"ktopics_{sid}")
+        st.button("Suggest topics", key=f"tri_suggest_{sid}", on_click=tri_suggest, args=(sid,), width="stretch")
+    st.button("Add to Knowledge", key=f"tri_{sid}_knowledge_add", type="primary", on_click=tri_act,
+              args=(sid, "knowledge_add", None), width="stretch")
+    st.button("Dismiss", key=f"tri_{sid}_dismiss", on_click=tri_act, args=(sid, "dismiss", None), width="stretch")
+    st.button("Mark read", key=f"tri_{sid}_read", on_click=tri_act, args=(sid, "read", None), width="stretch")
+    st.button("Later", key=f"tri_{sid}_later", on_click=tri_later, args=(sid,), width="stretch",
+              help="Skip it for this session only. Nothing is changed.")
+    if r["post_type"] in TYPE_BUTTON:
+        label, action, dest = TYPE_BUTTON[r["post_type"]]
+        st.button(label, key=f"tri_{sid}_{action}", on_click=tri_act, args=(sid, action, dest), width="stretch")
+    st.stop()
 
 
 # --- Add a link ------------------------------------------------------------------

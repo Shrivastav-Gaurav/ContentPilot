@@ -136,19 +136,21 @@ if not jobs:
     render_older(older)
     st.stop()
 
-table = [{
-    "Fit rank": j["rank"],
-    "Fit": j["fit"]["fit_score"] if j["fit"] else None,
-    "Role": j["role_title"] or j["display_title"],
-    "Employer": (j["fit"] or {}).get("employer") or ("Check employer" if j["fit"] else "—"),
-    "Status": service.JOB_STATUS_LABELS[j["user_status"]],
-    "": "Apply this week" if j["apply_this_week"] else "",
-} for j in jobs]
-st.dataframe(table, hide_index=True, width="stretch",
-             column_config={"Fit rank": st.column_config.NumberColumn(width="small", format="#%d",
-                                                         help="Rank by fit score, not position in this list"),
-                            "Fit": st.column_config.ProgressColumn(min_value=0, max_value=100, format="%d")})
+st.subheader("Ranked by fit")
+st.caption("Tap a row for the reason and the link. Fit rank is by fit score, not by position in this list. "
+           "The status is the one you set; it never changes by itself.")
+for j in jobs:
+    f = j["fit"]
+    employer = (f or {}).get("employer") or ("Check employer" if f else "no score yet")
+    label = (f"Fit rank {j['rank']} · {j['role_title'] or j['display_title']} · {employer} · "
+             f"{service.JOB_STATUS_LABELS[j['user_status']]}" + (" · Apply this week" if j["apply_this_week"] else ""))
+    with st.expander(label.replace("$", r"\$")[:200], expanded=False):
+        st.write(md(f["reasons"][0]) if f and f.get("reasons") else (md(j["summary"]) if j["summary"] else "No score yet."))
+        if f and f.get("concern"):
+            st.caption(f"⚠️ {md(f['concern'])}")
+        st.link_button("Apply ↗", j["canonical_url"], width="stretch", key=f"apply_{j['source_id']}")
 
+st.subheader("Details")
 for j in jobs:
     sid = j["source_id"]
     f = j["fit"]
