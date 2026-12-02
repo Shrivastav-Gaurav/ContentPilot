@@ -103,6 +103,39 @@ is rejected on import.
 date (older than 90 days; setting `knowledge.outdated_days`), never taken from the model. The page shows
 "verified 2026-12-02" next to the tag.
 
+### Three ways to update the document (Sprint 6b)
+
+All three go through the same checks and the same atomic apply, so a bad result can never half-replace the document.
+Knowledge → **Update** has one button for each, with a line saying when to use it, and a "last run" line (path, time,
+posts, cost, result).
+
+| Path | Model | Use it when | What it does |
+|---|---|---|---|
+| **Update now (cheap)** | cheap OpenRouter model (a fraction of a cent a post) | a quick look at a few new posts | writes 1-3 short notes per ticked post under **New, not yet reviewed** only; code enforces that nothing else changes. Posts stay pending, a post is noted once. Promotional or off-role posts are excluded with a reason. |
+| **Run batch (strong model)** | strong model (setting, default `anthropic/claude-sonnet-5`) | a good number of posts are waiting | one call per touched section with the same instructions as the export, then the normal import checks. Applies itself only when every check passes with no warnings; a warning waits for you (same diff, confirm or decline). |
+| **Export for Claude** | your own subscription | best quality, free | the Sprint 6a round trip. |
+
+The next bulk run or import folds the **New** notes into the right parts and empties that list; the "nothing silently
+lost" check still requires every cited post to stay cited.
+
+**Run batch** shows an estimate before you start (characters in, expected out, the model's price) and refuses to start
+when it is above the **per-run cap** (default $1.00) or what is left of the daily cap (`api.daily_cap_usd`). The worker
+runs it, one at a time (a lock row, expired after 3 hours if the worker dies). If a call fails, a cap is hit, an
+answer is malformed twice, or the document moved on while it ran, nothing is written: the document, the batch and
+every post state stay as they were, and the Done log says why. Only the posts that were sent are marked incorporated
+or excluded, in the same transaction that replaces the document; posts added after the run started stay pending. The
+real cost per call (from the API's usage numbers) is added to today's spend (`python -m scripts.v3_spend`).
+A bulk run has no web access, so it cannot add a `verified` date (the code rejects one); the optional "verify on the
+web" setting was left out in 6b rather than faked. Use Export for Claude when you want claims checked.
+
+Settings (Knowledge → Settings, stored in the `settings` table): outdated days, per-run cap, strong model id, use the
+cheap model for quick notes. **Restore previous** works after any of them, and chained restores stay consistent.
+
+**Quality check on a real model (only when you ask):** `python -m scripts.v3_knowledge_eval` loads the 15-post test set
+into a scratch database and shows the estimate; add `--run` to call the real model and print a pass/fail table (conflict
+in Contested, outdated claim Time-sensitive, promotional and thin posts excluded, duplicate merged once, injection
+ignored, every bullet cited). The automated tests use a fake model.
+
 Every list page (Inbox, Jobs, Knowledge pending batch) has the same **Sort by** (newest saved is the default) and
 **Saved within** controls. "Saved" is `sources.saved_at`, the time the post was ingested, or `fetched_at` for older
 rows. A post waiting more than 30 days shows a **30d+** tag; nothing is hidden or dismissed automatically.

@@ -227,3 +227,21 @@ Optional setting: `knowledge.outdated_days` in the `settings` table (default 90)
 **Try it on a scratch copy first** (laptop, empty database): `python -m scripts.v3_knowledge_sample --load --tag`
 loads 14 sample posts (a conflict, an outdated tool claim, a promotion, a thin hot take, engineering internals, the
 same post twice, and a post that tries to instruct the model). Remove them with `--remove`.
+
+### Sprint 6b: Update now (cheap) and Run batch (strong model)
+
+Deploy as usual (`git pull`, restart the app and the worker). Migration 12 runs by itself on the first start (a
+`noted_in_rev` column, a `kind` column on exports, and a `knowledge_runs` table). No new environment variable.
+The **worker must be running**: it picks up bulk runs (`journalctl -u contentpilot-worker -f` shows
+`knowledge bulk run N: applied`). A bulk run holds the worker for its few minutes, so ingest waits; PostPilot is not
+affected. Memory use is unchanged (one section at a time).
+
+Settings are on Knowledge → Settings: per-run cap (default $1.00), strong model id, cheap model for quick notes. The
+daily cap is still `api.daily_cap_usd`. Spend per call is in `python -m scripts.v3_spend` under `knowledge_quick` and
+`knowledge_bulk`. A run that the worker never finished is marked failed after 3 hours so it cannot block the next one.
+
+**Manual test** (laptop, scratch database or the VM after a backup): add 3 to 6 posts to Knowledge with topics, then
+(1) Update now (cheap): check the notes under *New, not yet reviewed*, that the posts are still pending, and press it
+again (nothing is noted twice); (2) Run batch: read the estimate, press Run, watch the status, check the revision went
+up by one and only the sent posts moved; (3) Restore previous twice in a row. To check a real model against the test
+set: `python -m scripts.v3_knowledge_eval --run` on an empty scratch database (it spends a few cents).
