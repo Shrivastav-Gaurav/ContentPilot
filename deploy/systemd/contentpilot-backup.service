@@ -1,11 +1,11 @@
 [Unit]
-Description=ContentPilot nightly SQLite backup (keeps 7 days)
+Description=ContentPilot nightly SQLite backup (7 daily + 4 weekly, gzipped, 500 MB cap)
 
 [Service]
 Type=oneshot
 User=@USER@
 WorkingDirectory=@REPO@
-ExecStart=@REPO@/venv/bin/python -m scripts.backup_db --dest @HOME@/contentpilot-backups --keep-days 7
+ExecStart=@REPO@/venv/bin/python -m scripts.backup_db --dest @HOME@/contentpilot-backups
 MemoryMax=150M
 NoNewPrivileges=true
 PrivateTmp=true

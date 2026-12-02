@@ -15,7 +15,7 @@ from contentpilot.copilot import knowledge_service as ks
 from contentpilot.copilot import knowledge_update as ku
 from contentpilot.copilot import listing, service
 from contentpilot.copilot.display import fmt_date, md
-from contentpilot.ui import sort_filter_controls
+from contentpilot.ui import download_backup_button, sort_filter_controls
 
 load_dotenv()
 
@@ -381,6 +381,9 @@ with tab_settings:
     st.checkbox("Use the cheap model for quick notes", value=cfg["quick_notes_cheap"], key="kn_set_cheap",
                 help="Off: quick notes use the strong model too (costs more).")
     st.button("Save settings", on_click=do_save_settings)
+    st.subheader("Backup")
+    st.caption("Downloads a fresh, consistent copy of the whole database (gzipped) to this device. The nightly copies stay on the server.")
+    download_backup_button("knowledge")
     st.caption(f"The daily cap on all API spending is ${cfg['daily_cap_usd']:.2f} (setting api.daily_cap_usd). Web verification of "
                "time-sensitive claims is not offered in this version: a bulk run has no web access and cannot add a "
                "'verified' date. Use Export for Claude when you want claims checked on the web.".replace("$", r"\$"))

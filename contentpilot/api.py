@@ -72,7 +72,7 @@ def ingest(body: IngestBody) -> dict:
 
 @app.get("/api/health")
 def health() -> JSONResponse:
-    from contentpilot import storage
+    from contentpilot import backup, db, storage
     from contentpilot.copilot import spend
     try:
         with service.transaction() as conn:
@@ -81,7 +81,8 @@ def health() -> JSONResponse:
             counts["open"] = conn.execute("SELECT COUNT(*) FROM post_state WHERE status = 'open'").fetchone()[0]
             body = {"ok": True, "db": counts, "spent_today_usd": round(spend.spent_today(conn), 4),
                     "daily_cap_usd": spend.get_daily_cap(conn), "chroma": storage.chroma_available(),
-                    "ingest_token_set": config.ingest_token() is not None}
+                    "ingest_token_set": config.ingest_token() is not None, "share_target": True,
+                    "free_disk_gb": backup.free_gb(db._DB_PATH), "low_disk": backup.low_disk(db._DB_PATH)}
         return JSONResponse(body)
     except Exception as exc:
         return JSONResponse({"ok": False, "error": f"{type(exc).__name__}: {exc}"}, status_code=500)

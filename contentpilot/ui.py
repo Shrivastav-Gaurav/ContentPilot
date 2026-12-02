@@ -1,13 +1,26 @@
 """Streamlit pieces shared by several pages. Pages call these; they hold no business logic."""
+import time
+
 import streamlit as st
 
+from contentpilot import backup, db
 from contentpilot.copilot import listing, service
+
+
+def download_backup_button(key: str) -> None:
+    """Download a fresh gzipped, consistent copy of the database through the app (tailnet only, like the rest).
+    The copy is made only when the button is pressed."""
+    st.download_button("Download backup (.sqlite3.gz)", data=lambda: backup.gzip_snapshot_bytes(db._DB_PATH),
+                       file_name=backup.backup_filename(time.time()), mime="application/gzip", key=f"dlbk_{key}",
+                       help="A complete copy of the database made right now. Keep it somewhere safe: it holds all your posts, "
+                            "notes and the knowledge document.")
 
 
 def open_postpilot_button(conn, source_id: int, key: str) -> None:
     """The one 'Open PostPilot' link button (new tab, idea and original post pre-filled). Used on the Inbox,
     in Triage mode, in the Done log and in Search, so the link is built in exactly one place."""
     st.link_button("Open PostPilot ↗", service.postpilot_link(conn, source_id)[0], width="stretch", key=key)
+
 
 _SORT_KEY, _WITHIN_KEY = "list_sort", "list_within"
 

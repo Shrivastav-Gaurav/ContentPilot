@@ -1,9 +1,10 @@
 import streamlit as st
 from dotenv import load_dotenv
 
-from contentpilot import config
+from contentpilot import backup, config, db
 from contentpilot.copilot import knowledge_service, service
 from contentpilot.copilot.rules import TYPE_LABELS
+from contentpilot.ui import download_backup_button
 from contentpilot.fetchers.youtube_channel import is_channel_url, list_video_urls
 from contentpilot.storage import (
     create_ingest_job,
@@ -24,6 +25,10 @@ with service.transaction() as conn:
     counts = service.home_counts(conn)
     prep_retired = knowledge_service.prep_retired(conn)
 
+if backup.low_disk(db._DB_PATH):
+    st.warning(f"Disk space is low: {backup.free_gb(db._DB_PATH):.1f} GB free (warning under "
+               f"{backup.LOW_DISK_BYTES // 1024 ** 3} GB). Old backups or logs may need clearing.")
+
 c1, c2, c3, c4 = st.columns(4)
 c1.metric("Open", counts["open_total"])
 c2.metric("Overdue", counts["overdue"])
@@ -40,6 +45,7 @@ if not prep_retired:
     st.page_link("pages/5_Prep_Notebook.py", label="Prep Notebook: notes, stories, answers (retires after your first import)", icon="🎯")
 
 st.divider()
+download_backup_button("home")
 
 with st.expander("YouTube batch ingest"):
     st.caption("Ingest a YouTube channel, playlist or video through the background worker "

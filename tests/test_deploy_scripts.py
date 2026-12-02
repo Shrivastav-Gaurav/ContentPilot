@@ -74,15 +74,19 @@ def test_backup_snapshot_and_seven_day_retention(tmp_path):
     c.commit()                                                     # still open, like the running app
     dest = tmp_path / "backups"
     dest.mkdir()
-    old = dest / "contentpilot-20260101-033000.sqlite3"
-    recent = dest / "contentpilot-20261120-033000.sqlite3"
-    for p, age_days in ((old, 9), (recent, 3)):
+    old = dest / "contentpilot-20260101-033000.sqlite3.gz"          # a Thursday, far older than 7 days and 4 Sundays
+    recent = dest / "contentpilot-20261120-033000.sqlite3.gz"
+    filler = [dest / f"contentpilot-202611{d}-033000.sqlite3.gz" for d in range(21, 28)]
+    for p in [old, recent, *filler]:
         p.write_bytes(b"x")
-        os.utime(p, (time.time() - age_days * 86_400,) * 2)
 
-    target, removed = backup(str(src), str(dest), keep_days=7)
+    target, removed = backup(str(src), str(dest))
     c.close()
-    assert removed == [str(old)] and recent.exists()
-    b = sqlite3.connect(target)
+    assert removed.count(str(old)) == 1 and not old.exists() and filler[-1].exists()
+    import gzip
+    assert target.endswith(".sqlite3.gz")                          # Sprint 7a: backups are gzipped
+    unpacked = tmp_path / "unpacked.sqlite3"
+    unpacked.write_bytes(gzip.decompress(open(target, "rb").read()))
+    b = sqlite3.connect(unpacked)
     assert b.execute("SELECT x FROM t").fetchone()[0] == 42
     b.close()
