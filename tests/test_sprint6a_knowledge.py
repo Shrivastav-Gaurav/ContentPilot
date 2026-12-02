@@ -687,3 +687,53 @@ def test_an_off_list_topic_is_not_accepted_and_an_unsorted_answer_leaves_the_pos
     mixed = add(conn, 3, llm=TagLLM(topics=("Unsorted", INC)))                           # a real topic beside Unsorted still counts
     assert mixed["topics"] == [INC]
     assert ks.pending_counts(conn)["unsorted"] == 2
+
+
+def import_one(conn, inc, sid, now):
+    ex = ks.create_export(conn, now)
+    sec = ks.get_doc(conn).sections[inc]
+    sec.parts["Established"].append(b(f"Point {sid}", [sid]))
+    ks.apply_import(conn, kn.Doc(ex["base_rev"], ex["export_id"], {inc: sec}).render(), confirmed=True, now=now)
+    conn.commit()
+
+
+def incorporated_but_uncited(conn):
+    doc = ks.get_doc(conn)
+    cited = set().union(*[s.cited() | s.removed_ids() | s.excluded_ids() for s in doc.sections.values()])
+    return [r["source_id"] for r in conn.execute("SELECT source_id FROM knowledge_items WHERE state = 'incorporated'")
+            if r["source_id"] not in cited]
+
+
+def test_chained_restores_leave_no_post_in_neither_the_document_nor_the_batch(conn):
+    inc = tid(conn, INC)
+    add(conn, 1, [inc])
+    import_one(conn, inc, 1, NOW + 1)
+    add(conn, 2, [inc])
+    import_one(conn, inc, 2, NOW + 2)
+    assert ks.get_item(conn, 1)["state"] == "incorporated" and ks.get_item(conn, 2)["state"] == "incorporated"
+
+    first = ks.restore_previous(conn, NOW + 3)
+    conn.commit()
+    assert first["posts_back_to_pending"] == 1                                          # P2 only, as before
+    assert ks.get_item(conn, 1)["state"] == "incorporated" and incorporated_but_uncited(conn) == []
+
+    second = ks.restore_previous(conn, NOW + 4)
+    conn.commit()
+    assert ks.get_doc(conn).sections[inc].cited() == set()
+    assert second["posts_back_to_pending"] == 1                                         # P1: the revision stamp no longer matches
+    assert incorporated_but_uncited(conn) == []
+    assert all(ks.get_item(conn, i)["state"] == "pending" and ks.get_item(conn, i)["incorporated_in_rev"] is None for i in (1, 2))
+    assert sorted(p["source_id"] for p in ks.pending_batch(conn)) == [1, 2]
+
+
+def test_a_single_restore_still_counts_the_same_and_keeps_cited_posts(conn):
+    inc = tid(conn, INC)
+    add(conn, 1, [inc])
+    import_one(conn, inc, 1, NOW + 1)
+    add(conn, 2, [inc])
+    import_one(conn, inc, 2, NOW + 2)
+    res = ks.restore_previous(conn, NOW + 3)
+    conn.commit()
+    assert res["posts_back_to_pending"] == 1
+    assert ks.get_item(conn, 1)["state"] == "incorporated" and ks.get_item(conn, 2)["state"] == "pending"
+    assert ks.get_doc(conn).sections[inc].cited() == {1}

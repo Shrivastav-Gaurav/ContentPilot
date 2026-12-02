@@ -668,6 +668,21 @@ def apply_import(conn, text: str, *, confirmed: bool, allow_partial: bool = Fals
         raise
 
 
+def requeue_orphans(conn, doc: kn.Doc, now: int) -> list[int]:
+    """Items marked 'incorporated' whose post the document neither cites nor lists in a removed or excluded note
+    go back to pending: they are in neither the document nor the pending batch. Returns their post ids.
+    Catches what restoring twice in a row leaves behind (the revision stamps no longer match)."""
+    known: set[int] = set()
+    for sec in doc.sections.values():
+        known |= sec.cited() | sec.removed_ids() | sec.excluded_ids()
+    ids = [r["source_id"] for r in conn.execute("SELECT source_id FROM knowledge_items WHERE state = 'incorporated'")
+           if r["source_id"] not in known]
+    for sid in ids:
+        conn.execute("UPDATE knowledge_items SET state = 'pending', incorporated_in_rev = NULL, updated_at = ? "
+                     "WHERE source_id = ?", (now, sid))
+    return sorted(ids)
+
+
 def restore_previous(conn, now: int | None = None) -> dict:
     """Bring back the document before the last replacement (one click). Posts that import put in go back to pending."""
     now = _now(now)
@@ -697,6 +712,7 @@ def restore_previous(conn, now: int | None = None) -> dict:
         reverted += conn.execute("UPDATE knowledge_items SET state = 'pending', excluded_in_rev = NULL, "
                                  "exclusion_reason = NULL, updated_at = ? WHERE state = 'excluded' AND excluded_in_rev = ?",
                                  (now, current.rev)).rowcount
+        reverted += len(requeue_orphans(conn, restored, now))
         conn.execute("DELETE FROM knowledge_backups WHERE id = ?", (row["id"],))
         conn.execute("RELEASE knowledge_restore")
         return {"revision": restored.rev, "restored_from": row["revision"], "posts_back_to_pending": reverted}
