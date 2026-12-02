@@ -45,7 +45,7 @@ flowchart LR
 
 | Tool | Purpose | Key file(s) |
 |---|---|---|
-| Streamlit | UI — home, Inbox, Search, Done log, interview prep | `Home.py`, `pages/` |
+| Streamlit | UI — home, Inbox, Search, Done log, Jobs, Knowledge | `Home.py`, `pages/` |
 | SQLite (WAL mode) | Source of truth: sources, cards, jobs, flags | `contentpilot/db.py`, `contentpilot/storage.py` |
 | SQLite FTS5 | Lexical search over card summaries/learnings | `contentpilot/db.py` (migration 4) |
 | ChromaDB | Insight-level vector index, cosine distance | `contentpilot/storage.py` |
@@ -72,6 +72,35 @@ python -m contentpilot.worker
 # Terminal 2 — the app
 streamlit run Home.py
 ```
+
+## The knowledge document (Sprint 6a)
+
+One running Markdown document, one section per topic, enriched from the posts you save. The model work happens in
+**your own Claude subscription**, not through the API, so building the document costs nothing in OpenRouter spend.
+
+1. **Inbox → Add to Knowledge** on any post (it replaces *File to Prep* and *Save to notes file*). Pick topics, or
+   leave it empty and one cheap model call proposes them; unsure posts go to **Unsorted** and stay out of exports
+   until you give them a topic. *Mark read* and *Dismiss* never feed the document.
+2. **Knowledge → Export for Claude** downloads one `.md`: the instructions, the sections the new posts touch (plus
+   the list of all section headings), and the posts, each wrapped in a `<post>` tag and cut at 3,000 characters.
+   Exporting changes nothing; the posts stay pending.
+3. Upload that file to Claude, save its reply, and **Knowledge → Import**. Every check runs before anything is
+   replaced: markers, citations that exist, nothing silently lost, stale export, one export applies once. You see the
+   diff and confirm; the replacement is a single database transaction. The last 10 documents are kept and
+   **Restore previous** brings back the last one.
+
+The file format (`<!-- cp-doc rev=N export=EX-n -->`, `<!-- section:ID -->`, `[P123]` citations, a source count and
+newest source date on every bullet) is documented in `contentpilot/copilot/knowledge.py` and checked on import.
+"May be outdated" on time-sensitive points is computed by the app (newest source older than 90 days; setting
+`knowledge.outdated_days`), never taken from the model.
+
+Every list page (Inbox, Jobs, Knowledge pending batch) has the same **Sort by** (newest saved is the default) and
+**Saved within** controls. "Saved" is `sources.saved_at`, the time the post was ingested, or `fetched_at` for older
+rows. A post waiting more than 30 days shows a **30d+** tag; nothing is hidden or dismissed automatically.
+
+Existing Prep posts and `data/notes.md` come across once with `python -m scripts.v3_knowledge_migrate` (it backs the
+database up first and can be re-run). To try the whole round trip without touching real data, use a scratch
+database and `python -m scripts.v3_knowledge_sample --load --tag` (14 sample posts, no API call).
 
 ## Deploy on a small VM (private, over Tailscale)
 

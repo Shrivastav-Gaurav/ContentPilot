@@ -188,3 +188,39 @@ once.
 **Try Keep / Dismiss on the phone.** After a database backup, `python -m scripts.v3_sprint5_test_post --create`
 makes one throw-away post at 2 ignored reminders (re-run it to reset it); `--remove` deletes it.
 
+
+## 9. Knowledge document (Sprint 6a)
+
+New page **Knowledge** (replaces the Prep Notebook, which retires itself after your first successful import; its
+notes stay in the database). It needs no new service, no new environment variable and no extra memory beyond the
+Streamlit page. The migration is automatic (`schema_migrations` version 10 on the first start after `git pull`).
+
+**One-time, after deploying:** bring your Prep posts and `notes.md` across. This backs the database up first and
+can be re-run safely.
+
+```bash
+sudo -u contentpilot -H bash -c 'cd ~/ContentPilot && venv/bin/python -m scripts.v3_knowledge_migrate'
+```
+
+**The round trip** (all on the Knowledge page, from any device on the tailnet):
+
+1. Inbox → **Add to Knowledge** on posts you want in the document (pick topics, or leave it for one cheap suggestion
+   call; unsure posts land in Unsorted and are not exported).
+2. Knowledge → **Export for Claude** → download the `.md`. (Not kept by the app; export again if you lose it.)
+3. Give the file to Claude in your subscription, save the reply, Knowledge → **Import** → read the diff → tick the
+   confirmation → **Apply update**.
+4. Wrong update? Knowledge → **Restore previous** (the posts it added become pending again). The nightly backup also
+   holds the whole database.
+
+Checks that block an import (nothing is changed): malformed or missing markers; a `[P...]` that is not in your
+library; a citation that was in the document and is now neither cited nor in a `removed` note; a post of the export
+that is neither cited nor `excluded` with a reason; a changed header; an export that was already imported; a stale
+export (the document moved on) unless only untouched sections changed since, in which case you may apply just those
+sections. Warnings (shown, not blocking): a section that became much shorter, a heading changed, a section with no
+new posts that was edited (the edit is ignored).
+
+Optional setting: `knowledge.outdated_days` in the `settings` table (default 90) for the "May be outdated" flag.
+
+**Try it on a scratch copy first** (laptop, empty database): `python -m scripts.v3_knowledge_sample --load --tag`
+loads 14 sample posts (a conflict, an outdated tool claim, a promotion, a thin hot take, engineering internals, the
+same post twice, and a post that tries to instruct the model). Remove them with `--remove`.
