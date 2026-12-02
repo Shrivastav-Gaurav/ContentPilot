@@ -360,6 +360,24 @@ def run_maintenance() -> dict | None:
 DIGEST_CHECK_INTERVAL_SEC = 5 * 60
 
 
+def run_knowledge_bulk() -> None:
+    """Run the oldest queued Knowledge bulk run (started with 'Run batch (strong model)' on the Knowledge page).
+    One at a time; a failure is recorded on the run and never crashes the worker."""
+    from contentpilot.copilot import knowledge_update
+    conn = get_connection()
+    try:
+        knowledge_update.expire_stale_runs(conn)
+        conn.commit()
+        run = knowledge_update.run_next_queued(conn)
+        if run:
+            print(f"[worker] knowledge bulk run {run['id']}: {run['state']} - {run['message']}", flush=True)
+    except Exception as exc:
+        conn.rollback()
+        print(f"[worker] knowledge bulk run failed: {type(exc).__name__}: {exc}", flush=True)
+    finally:
+        conn.close()
+
+
 def run_digests() -> None:
     """Daily email (07:30 Asia/Kolkata) and Sunday summary (18:00). Never crashes the worker."""
     from contentpilot.copilot import digest, service
@@ -392,6 +410,7 @@ def run_forever() -> None:
             if time.time() >= next_digest:
                 run_digests()
                 next_digest = time.time() + DIGEST_CHECK_INTERVAL_SEC
+            run_knowledge_bulk()
             job = _next_queued_job()
             if job is None:
                 time.sleep(config.WORKER_POLL_INTERVAL_SEC)

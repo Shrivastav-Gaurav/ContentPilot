@@ -3,14 +3,16 @@
 Export the pending posts for Claude, import the file it returns, check the diff, replace the document.
 Loading this page makes no model call. Every button writes through the service layer.
 """
+import json
 import time
-from datetime import date
+from datetime import date, datetime
 
 import streamlit as st
 from dotenv import load_dotenv
 
 from contentpilot.copilot import knowledge as kn
 from contentpilot.copilot import knowledge_service as ks
+from contentpilot.copilot import knowledge_update as ku
 from contentpilot.copilot import listing, service
 from contentpilot.copilot.display import fmt_date, md
 from contentpilot.ui import sort_filter_controls
@@ -54,7 +56,14 @@ with service.transaction() as conn:
     topics = ks.list_topics(conn)
     items = ks.list_items(conn)
     exports = ks.list_exports(conn, 5)
+    last = ku.last_run(conn)
+    estimate = ku.estimate_bulk(conn, now)
+    active = ku.active_run(conn, now)
+    waiting_runs = [r for r in ku.list_runs(conn, 5) if r["state"] == "waiting"]
+    settings = ku.get_settings(conn)
 doc: kn.Doc = view["doc"]
+batch_items = [i for i in items if i["state"] == "pending" and any(t["id"] != ks.UNSORTED_ID for t in i["topics"])]
+active_view = bool(active or waiting_runs)
 
 c1, c2, c3, c4 = st.columns(4)
 c1.metric("Revision", doc.rev)
@@ -62,8 +71,8 @@ c2.metric("In next batch", counts["batch"])
 c3.metric("Unsorted", counts["unsorted"])
 c4.metric("Excluded", counts["excluded"])
 
-tab_doc, tab_batch, tab_export, tab_import, tab_topics = st.tabs(
-    ["Document", "Pending batch", "Export for Claude", "Import", "Topics"])
+tab_update, tab_doc, tab_batch, tab_export, tab_import, tab_topics, tab_settings = st.tabs(
+    ["Update", "Document", "Pending batch", "Export for Claude", "Import", "Topics", "Settings"])
 
 
 # --- (a) the document --------------------------------------------------------------------------------------------
@@ -145,7 +154,9 @@ with tab_batch:
             sid = item["source_id"]
             with st.container(border=True, key=f"kb_{sid}"):
                 tag = listing.open_tag({"saved_ts": item["added_at"]}, now)
-                st.markdown(f"**{md(item['display_title'])}**" + (f"  :gray-badge[{tag}]" if tag else ""))
+                st.markdown(f"**{md(item['display_title'])}**" + (f"  :gray-badge[{tag}]" if tag else "")
+                            + ("  :blue-badge[Has quick notes]" if item.get("noted_in_rev") else ""))
+                st.checkbox("Include in Update now (cheap)", value=not item.get("noted_in_rev"), key=f"kq_{sid}")
                 st.caption(f"{md(item['publisher'] or 'Unknown publisher')} · {fmt_date(item['published_at'])} · "
                            f"[Open original]({item['canonical_url']})")
                 key = f"kb_topics_{sid}"
@@ -192,6 +203,109 @@ with tab_export:
             for e in exports:
                 st.write(f"{e['export_id']} · {len(e['post_ids'])} posts · from revision {e['base_rev']} · "
                          + (f"imported as revision {e['applied_rev']}" if e["applied_at"] else "not imported"))
+
+
+# --- (u) update: the three paths ---------------------------------------------------------------------------------
+
+def do_quick() -> None:
+    ids = [i["source_id"] for i in batch_items if st.session_state.get(f"kq_{i['source_id']}", True)]
+    if not ids:
+        _flash("warning", "Tick at least one post in the Pending batch tab first.")
+        return
+    res = run(lambda conn: ku.quick_update(conn, ids))
+    if res is None:
+        return
+    bits = [f"{res['noted']} post(s) noted, {res['excluded']} left out with a reason"]
+    if res["skipped_already_noted"]:
+        bits.append(f"{len(res['skipped_already_noted'])} already had notes")
+    if res["failed"]:
+        bits.append(f"{len(res['failed'])} could not be noted (try again)")
+    if res["stopped"]:
+        bits.append("stopped: " + res["stopped"])
+    _flash("success" if res["noted"] or res["excluded"] else "warning", "Quick notes added. " + "; ".join(bits) + f". Cost ${res['cost_usd']:.4f}.")
+
+
+def do_queue_bulk() -> None:
+    res = run(lambda conn: ku.queue_bulk(conn))
+    if res:
+        _flash("success", "Queued. The worker runs it; this page shows its progress.")
+
+
+def do_confirm_bulk(run_id: int) -> None:
+    out = run(lambda conn: ku.confirm_bulk(conn, run_id))
+    if out:
+        _flash("success", f"Applied: revision {out['revision']}. {out['incorporated']} post(s) added, {out['excluded']} left out with a reason.")
+
+
+def do_decline_bulk(run_id: int) -> None:
+    run(lambda conn: ku.decline_bulk(conn, run_id), "Declined. Nothing was changed.")
+
+
+def show_run_status(was_active: bool = False) -> None:
+    with service.transaction() as c:
+        active_now = ku.active_run(c)
+        waiting_now = [r for r in ku.list_runs(c, 5) if r["state"] == "waiting"]
+        previews = {r["id"]: ku.waiting_preview(c, r["id"]) for r in waiting_now}
+    if was_active and not active_now:
+        st.rerun()                                   # it finished while you watched: show the new state
+    if active_now:
+        st.info(f"Bulk run in progress: {active_now['message']}. Spent so far ${active_now['cost_usd']:.2f}.")
+    for r in waiting_now:
+        pv = previews[r["id"]]
+        st.warning("This run finished, but a check raised a warning, so it has not been applied. Read the changes and decide.")
+        for w in (pv.warnings if pv else []):
+            st.warning(w)
+        for d in (pv.diffs.values() if pv else []):
+            with st.expander(f"{d.heading}: +{len(d.added)} / \u2212{len(d.removed)}", expanded=d.changed):
+                st.code("\n".join([f"- {x}" for x in d.removed] + [f"+ {x}" for x in d.added]) or "(no change)",
+                        language="diff", wrap_lines=True)
+        okc = st.checkbox("I have read the changes above and want to replace the document", key=f"kn_bulk_ok_{r['id']}")
+        a, b = st.columns(2)
+        a.button("Apply update", type="primary", disabled=not okc, key=f"kn_bulk_apply_{r['id']}",
+                 on_click=do_confirm_bulk, args=(r["id"],))
+        b.button("Decline", key=f"kn_bulk_decline_{r['id']}", on_click=do_decline_bulk, args=(r["id"],))
+
+
+with tab_update:
+    if last:
+        when = datetime.fromtimestamp(last["updated_at"])
+        path = {"quick": "Update now (cheap)", "bulk": "Run batch (strong model)"}.get(last["kind"], last["kind"])
+        st.caption(f"Last run: {path} \u00b7 {when:%b} {when.day}, {when:%H:%M} \u00b7 {len(json.loads(last['post_ids']))} post(s) "
+                   f"\u00b7 ${last['cost_usd']:.2f} \u00b7 {last['state']}: {last['message'] or ''}".replace("$", r"\$"))
+    else:
+        st.caption("No update has been run yet.")
+
+    st.subheader("Update now (cheap)")
+    st.caption("Use it for a quick look at a few new posts. A cheap model writes short notes under 'New, not yet reviewed'. "
+               "The rest of the document is not touched and the posts stay pending until a bulk run or an import folds the notes in.")
+    st.button("Update now (cheap)", on_click=do_quick, disabled=not batch_items, key="kn_quick_btn")
+
+    st.subheader("Run batch (strong model)")
+    st.caption("Use it when a good number of posts are waiting. A strong model updates each section; it applies itself only when "
+               "every check passes, and otherwise waits for you.")
+    est = estimate
+    if est["posts"]:
+        st.write(f"**{est['posts']}** post(s) in **{est['sections']}** section(s) \u00b7 about {est['chars_in']:,} characters in, "
+                 f"about {est['chars_out']:,} out \u00b7 estimated **${est['est_usd']:.2f}** with {est['model']}  \n"
+                 f"Per-run cap ${est['per_run_cap_usd']:.2f} \u00b7 left of today's cap ${est['daily_left_usd']:.2f}".replace("$", r"\$"))
+    if est["reason"]:
+        st.warning(est["reason"].replace("$", r"\$"))
+    st.button("Run batch (strong model)", type="primary", on_click=do_queue_bulk, key="kn_bulk_btn",
+              disabled=(not est["can_run"]) or bool(active))
+    if active_view:
+        if active:
+            st.fragment(run_every=4)(show_run_status)(True)
+        else:
+            show_run_status()
+
+    st.subheader("Export for Claude")
+    st.caption("Use it when you want the best quality and are happy to do two steps by hand with your own Claude subscription. "
+               "It costs nothing here.")
+    st.button("Export for Claude", on_click=make_export, disabled=not batch_items, key="kn_export_btn_top")
+    ex_top = st.session_state.kn_export
+    if ex_top:
+        st.download_button("Download the export (.md)", ex_top["text"], file_name=ex_top["filename"], mime="text/markdown",
+                           key="dl_export_top")
 
 # --- (d) import ------------------------------------------------------------------------------------------------------
 
@@ -249,6 +363,27 @@ def do_merge() -> None:
     res = run(lambda conn: ks.merge_topics(conn, a, b))
     if res:
         _flash("success", f"Merged. {res['moved_bullets']} point(s) moved; document revision is now {res['revision']}.")
+
+
+# --- settings --------------------------------------------------------------------------------------------------------------
+
+def do_save_settings() -> None:
+    run(lambda conn: ku.save_settings(
+        conn, outdated_days=int(st.session_state.kn_set_days), per_run_cap_usd=float(st.session_state.kn_set_cap),
+        strong_model=st.session_state.kn_set_model, quick_notes_cheap=bool(st.session_state.kn_set_cheap)), "Settings saved.")
+
+
+with tab_settings:
+    cfg = settings
+    st.number_input("Mark time-sensitive points as outdated after (days)", min_value=1, value=cfg["outdated_days"], step=15, key="kn_set_days")
+    st.number_input("Per-run cap for a bulk run (USD)", min_value=0.0, value=cfg["per_run_cap_usd"], step=0.25, format="%.2f", key="kn_set_cap")
+    st.text_input("Strong model id (bulk run)", value=cfg["strong_model"], key="kn_set_model")
+    st.checkbox("Use the cheap model for quick notes", value=cfg["quick_notes_cheap"], key="kn_set_cheap",
+                help="Off: quick notes use the strong model too (costs more).")
+    st.button("Save settings", on_click=do_save_settings)
+    st.caption(f"The daily cap on all API spending is ${cfg['daily_cap_usd']:.2f} (setting api.daily_cap_usd). Web verification of "
+               "time-sensitive claims is not offered in this version: a bulk run has no web access and cannot add a "
+               "'verified' date. Use Export for Claude when you want claims checked on the web.".replace("$", r"\$"))
 
 
 with tab_topics:

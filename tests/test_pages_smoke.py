@@ -154,3 +154,50 @@ def test_outdated_flag_depends_on_today_not_on_anything_stored(conn_for_flag=Non
     assert "May be outdated" in kn.section_markdown(sec, date(2026, 6, 15))           # 103 days: flagged
     assert "May be outdated" not in kn.section_markdown(sec, date(2026, 6, 15), outdated_days=180)   # the setting
     assert sec.render() == stored                                                     # displaying changed nothing
+
+
+def test_knowledge_update_tab_has_the_three_paths_an_explainer_each_and_a_last_run_line(seeded, monkeypatch):
+    import json as _json
+    from contentpilot.copilot import triage
+    with service.transaction() as conn:
+        ks.add_to_knowledge(conn, 1, [ks.list_topics(conn)[1]["id"]])
+        ks.add_to_knowledge(conn, 2, [ks.list_topics(conn)[1]["id"]])
+    at = run("pages/6_Knowledge.py")
+    assert not at.exception
+    labels_ = [b.label for b in at.button]
+    assert {"Update now (cheap)", "Run batch (strong model)", "Export for Claude"} <= set(labels_)
+    caps = " ".join(c.value for c in at.caption)
+    assert "quick look" in caps and "good number of posts" in caps and "own Claude subscription" in caps
+    assert "No update has been run yet" in caps
+    assert any("estimated" in m.value for m in at.markdown)
+
+    monkeypatch.setattr(triage, "openrouter_llm", lambda system, user: (_json.dumps({"verdict": "note", "bullets": ["A quick note"]}), {"cost": 0.0002}))
+    next(b for b in at.button if b.label == "Update now (cheap)").click().run()
+    assert not at.exception
+    assert any("Quick notes added" in s.value for s in at.success)
+    assert any("Last run: Update now (cheap)" in c.value for c in at.caption)
+    with service.transaction() as conn:
+        assert ks.get_item(conn, 1)["noted_in_rev"] == 1 and ks.get_item(conn, 1)["state"] == "pending"
+
+    next(b for b in at.button if b.label == "Run batch (strong model)").click().run()
+    assert not at.exception
+    with service.transaction() as conn:
+        from contentpilot.copilot import knowledge_update as ku
+        assert ku.active_run(conn)["state"] == "queued"
+    again = run("pages/6_Knowledge.py")
+    assert next(b for b in again.button if b.label == "Run batch (strong model)").disabled      # one at a time
+
+
+def test_knowledge_settings_save_and_done_log_lists_runs(seeded):
+    at = run("pages/6_Knowledge.py")
+    at.number_input(key="kn_set_cap").set_value(0.5)
+    at.text_input(key="kn_set_model").set_value("vendor/model-x")
+    at.checkbox(key="kn_set_cheap").uncheck()
+    next(b for b in at.button if b.label == "Save settings").click().run()
+    assert not at.exception and any("Settings saved" in s.value for s in at.success)
+    from contentpilot.copilot import knowledge_update as ku
+    with service.transaction() as conn:
+        s = ku.get_settings(conn)
+    assert (s["per_run_cap_usd"], s["strong_model"], s["quick_notes_cheap"]) == (0.5, "vendor/model-x", False)
+    assert "not offered" in " ".join(c.value for c in at.caption)
+    run("pages/3_Done_log.py")

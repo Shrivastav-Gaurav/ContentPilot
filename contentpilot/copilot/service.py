@@ -23,7 +23,7 @@ from contentpilot.copilot.parsing import (body_text, display_title, parse_publis
 # What each action does to the post's status. Anything else -> 'done'.
 _ACTION_STATUS = {"read": "read", "park": "parked", "dismiss": "dismissed", "archive": "archived"}
 # Actions that record work but leave the post where it is.
-_NO_STATUS_CHANGE = {"apply_pack_copied", "job_status", "keep"}
+_NO_STATUS_CHANGE = {"apply_pack_copied", "job_status", "keep", "knowledge_noted"}
 
 
 @contextmanager

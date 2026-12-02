@@ -5,6 +5,7 @@ import streamlit as st
 from dotenv import load_dotenv
 
 from contentpilot.copilot import knowledge_service as ks
+from contentpilot.copilot import knowledge_update as ku
 from contentpilot.copilot import service
 from contentpilot.copilot.display import action_label, md
 
@@ -45,6 +46,7 @@ with service.transaction() as conn:
     rows = service.list_done(conn, limit=300, action=None if action == "All" else action)
     in_document = {i["source_id"]: i["incorporated_in_rev"] for i in ks.list_items(conn, ("incorporated",))}
     updates = [e for e in ks.list_exports(conn, 10) if e["applied_at"]]
+    runs = ku.list_runs(conn, 15)
 
 mine = [r for r in rows if not r["automatic"]]
 auto = [r for r in rows if r["automatic"]]
@@ -73,8 +75,15 @@ def render(r: dict) -> None:
                       args=(r["source_id"], r["display_title"]))
 
 
-if updates:
-    with st.expander(f"Knowledge document updates ({len(updates)})"):
+RUN_LABEL = {"applied": "applied", "waiting": "waiting for confirmation", "failed": "failed", "declined": "declined",
+             "queued": "queued", "running": "running"}
+if updates or runs:
+    with st.expander(f"Knowledge document updates ({len(updates) + len(runs)})"):
+        for r in runs:
+            when = datetime.fromtimestamp(r["updated_at"])
+            what = "Quick notes added" if r["kind"] == "quick" else "Bulk run"
+            st.write(f"{what} {RUN_LABEL.get(r['state'], r['state'])} · {when:%b} {when.day}, {when:%H:%M} · "
+                     f"{md(r['message'] or '')}")
         for u in updates:
             st.write(f"{u['export_id']} imported as revision {u['applied_rev']}: {len(u['post_ids'])} post(s) "
                      f"· {datetime.fromtimestamp(u['applied_at']):%b} {datetime.fromtimestamp(u['applied_at']).day}")

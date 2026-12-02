@@ -408,7 +408,7 @@ def list_items(conn, states: tuple[str, ...] = ("pending", "excluded")) -> list[
     """Posts in the batch with their topics, newest first. Rows carry what the shared sort control needs."""
     marks = ",".join("?" * len(states))
     rows = conn.execute(
-        f"SELECT ki.source_id, ki.state, ki.exclusion_reason, ki.override, ki.added_at, ki.incorporated_in_rev, "
+        f"SELECT ki.source_id, ki.state, ki.exclusion_reason, ki.override, ki.added_at, ki.incorporated_in_rev, ki.noted_in_rev, "
         f"s.title, s.canonical_url, s.published_at, COALESCE(s.saved_at, s.fetched_at) AS saved_ts, "
         f"a.name AS publisher, ps.summary FROM knowledge_items ki JOIN sources s ON s.id = ki.source_id "
         f"LEFT JOIN authors a ON a.id = s.author_id LEFT JOIN post_state ps ON ps.source_id = ki.source_id "

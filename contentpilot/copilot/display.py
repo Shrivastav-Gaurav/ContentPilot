@@ -21,6 +21,7 @@ ACTION_LABELS = {
     "knowledge_add": "Added to Knowledge",
     "knowledge_incorporated": "In the knowledge document",
     "knowledge_excluded": "Left out of the knowledge document",
+    "knowledge_noted": "Quick notes added",
 }
 
 STATUS_LABELS = {"open": "Open", "done": "Done", "read": "Read", "parked": "Parked",
