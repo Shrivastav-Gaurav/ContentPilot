@@ -68,6 +68,15 @@ def postpilot_ui_url() -> str:
     return (os.environ.get("POSTPILOT_UI_URL") or "http://100.78.225.111:4000").rstrip("/")
 
 
+def export_post_chars() -> int:
+    """Characters of each post sent in Export for Claude (env EXPORT_POST_CHARS, default 8000, at least 500).
+    API paths keep knowledge.POST_CHAR_CAP (3000)."""
+    try:
+        return max(500, int(os.environ.get("EXPORT_POST_CHARS", "8000")))
+    except ValueError:
+        return 8000
+
+
 def ingest_token() -> str | None:
     """Shared secret for POST /api/ingest (header X-Ingest-Token). Unset -> ingest is refused."""
     return (os.environ.get("INGEST_TOKEN") or "").strip() or None

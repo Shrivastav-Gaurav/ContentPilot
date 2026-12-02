@@ -489,7 +489,8 @@ def create_export(conn, now: int | None = None) -> dict:
     touched_ids = sorted({t for p in posts for t in p.topic_ids}, key=lambda t: order[t])
     n = (conn.execute("SELECT COALESCE(MAX(id), 0) FROM knowledge_exports").fetchone()[0] or 0) + 1
     export_id = f"EX-{n:04d}"
-    text = kn.build_export(export_id, doc.rev, [doc.sections[t] for t in touched_ids], section_topics(conn), posts, names)
+    text = kn.build_export(export_id, doc.rev, [doc.sections[t] for t in touched_ids], section_topics(conn), posts, names,
+                          cap=config.export_post_chars())
     conn.execute(
         "INSERT INTO knowledge_exports (export_id, post_ids, section_hashes, base_rev, created_at) VALUES (?, ?, ?, ?, ?)",
         (export_id, json.dumps([p.id for p in posts]),

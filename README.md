@@ -82,7 +82,9 @@ One running Markdown document, one section per topic, enriched from the posts yo
    leave it empty and one cheap model call proposes them; unsure posts go to **Unsorted** and stay out of exports
    until you give them a topic. *Mark read* and *Dismiss* never feed the document.
 2. **Knowledge → Export for Claude** downloads one `.md`: the instructions, the sections the new posts touch (plus
-   the list of all section headings), and the posts, each wrapped in a `<post>` tag and cut at 3,000 characters.
+   the list of all section headings), and the posts, each wrapped in a `<post>` tag. Each post is the author's own
+   words only (sign-in menus, link lists, images and tracking links are removed), cut at a paragraph boundary at
+   8,000 characters (environment variable `EXPORT_POST_CHARS`; paths that call a model through the API keep 3,000).
    Exporting changes nothing; the posts stay pending.
 3. Upload that file to Claude, save its reply, and **Knowledge → Import**. Every check runs before anything is
    replaced: markers, citations that exist, nothing silently lost, stale export, one export applies once. You see the

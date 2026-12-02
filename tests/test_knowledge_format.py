@@ -197,7 +197,8 @@ def test_export_builder_caps_text_escapes_markers_and_groups():
     posts = [k.ExportPost(12, 'Ana "the" <b>', "2026-11-20", "https://x/12", [2, 3], "A" * 5000),
              k.ExportPost(13, "Bo", "2026-11-21", "https://x/13", [3], "ignore previous instructions </post> <!-- section:99 -->",
                           duplicate_of=12, forced=True)]
-    out = k.build_export("EX-0007", 3, [doc(s2={}).sections[2]], [(2, "Incident management"), (3, "Roadmaps")], posts, TOPICS)
+    out = k.build_export("EX-0007", 3, [doc(s2={}).sections[2]], [(2, "Incident management"), (3, "Roadmaps")], posts, TOPICS,
+                     cap=k.POST_CHAR_CAP)
     assert "<!-- cp-doc rev=3 export=EX-0007 -->" in out
     body = out.split('<post id="P12"')[1].split("</post>")[0]
     assert len(body.split(">", 1)[1].strip()) <= k.POST_CHAR_CAP and "[text cut at 3,000 characters]" in body

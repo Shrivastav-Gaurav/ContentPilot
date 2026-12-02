@@ -37,7 +37,8 @@ APPENDIX_ID = "imported-notes"
 APPENDIX_HEADING = "Imported notes"
 TITLE = "# Knowledge document"
 OUTDATED_DAYS = 90
-POST_CHAR_CAP = 3000
+POST_CHAR_CAP = 3000          # API paths (the on-demand and bulk update in 6b)
+EXPORT_POST_CHARS = 8000      # Export for Claude: your own subscription, so a longer cap (setting EXPORT_POST_CHARS)
 SHRINK_RATIO = 0.6          # a touched section shorter than this share of its old size draws a warning
 SHRINK_MIN_CHARS = 300      # ...but only if it was at least this long
 
@@ -488,19 +489,30 @@ def clean_attr(value: str) -> str:
     return re.sub(r"[\"<>\r\n]+", " ", value or "").strip()
 
 
+def cut_at_boundary(text: str, limit: int) -> str:
+    """text[:limit] ended at the last paragraph break; failing that the last sentence end, then the last space."""
+    window = text[:limit]
+    for sep, keep in (("\n\n", 0), (". ", 1), ("\n", 0), (" ", 0)):
+        i = window.rfind(sep)
+        if i > 0:
+            return window[:i + keep].rstrip()
+    return window.rstrip()
+
+
 def clean_post_text(text: str, cap: int = POST_CHAR_CAP) -> str:
-    """Post text capped at 3,000 characters in all, and unable to close its own tag or fake a marker."""
+    """Post text capped at `cap` characters in all (3,000 on API paths, EXPORT_POST_CHARS for Export for Claude), cut at
+    a paragraph boundary, and unable to close its own tag or fake a marker."""
     text = (text or "").strip()
     text = re.sub(r"(?i)</\s*post", "&lt;/post", text)
     text = text.replace("<!--", "&lt;!--").replace("-->", "--&gt;")
     if len(text) <= cap:
         return text
-    note = " [text cut at 3,000 characters]"
-    return text[:cap - len(note)].rstrip() + note
+    note = f" [text cut at {cap:,} characters]"
+    return cut_at_boundary(text, cap - len(note)) + note
 
 
 def build_export(export_id: str, base_rev: int, touched: list[Section], all_topics: list[tuple[int, str]],
-                 posts: list[ExportPost], topic_names: dict[int, str]) -> str:
+                 posts: list[ExportPost], topic_names: dict[int, str], *, cap: int = EXPORT_POST_CHARS) -> str:
     out = [INSTRUCTIONS, f"# Document header (first line of your reply)\n\n<!-- cp-doc rev={base_rev} export={export_id} -->\n",
            "# Sections to update\n"]
     out += [s.render() + "\n" for s in touched]
@@ -519,5 +531,5 @@ def build_export(export_id: str, base_rev: int, touched: list[Section], all_topi
                 attrs.append(f'duplicate_of="P{p.duplicate_of}"')
             if p.forced:
                 attrs.append('forced="true"')
-            out += [f"<post {' '.join(attrs)}>", clean_post_text(p.text), "</post>", ""]
+            out += [f"<post {' '.join(attrs)}>", clean_post_text(p.text, cap), "</post>", ""]
     return "\n".join(out).rstrip("\n") + "\n"
