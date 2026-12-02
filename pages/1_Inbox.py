@@ -9,7 +9,7 @@ from contentpilot.copilot import listing, service
 from contentpilot.copilot.display import action_label, due_badge, fmt_date, md, type_badge
 from contentpilot.copilot.rules import TYPE_LABELS
 from contentpilot.fetchers.base import FetchBlockedError, FetchUnavailableError
-from contentpilot.ui import sort_filter_controls
+from contentpilot.ui import open_postpilot_button, sort_filter_controls
 
 load_dotenv()
 
@@ -229,8 +229,7 @@ def render_row(r: dict) -> None:
             st.success(" · ".join(labels))
             if "send_postpilot" in done:
                 with service.transaction() as _c:
-                    pp_url, _ = service.postpilot_link(_c, sid)
-                st.link_button("Open PostPilot ↗", pp_url, width="stretch")   # new tab; the idea is pre-filled
+                    open_postpilot_button(_c, sid, f"pp_{sid}")   # new tab; the idea is pre-filled
             if item:
                 if item["topics"][0]["id"] == ks.UNSORTED_ID:
                     st.caption("Unsorted: it stays out of every export until it has a topic.")
@@ -247,6 +246,9 @@ def render_row(r: dict) -> None:
             cols[-1].button("Move back", key=f"{sid}_back", on_click=do_move_back, args=(sid,),
                             width="stretch")
         else:
+            if r["post_type"] == "post_idea":
+                with service.transaction() as _c:
+                    open_postpilot_button(_c, sid, f"pp_{sid}")   # also available before Send to PostPilot
             if any(b[1] == "knowledge_add" for b in buttons):
                 st.multiselect("Topics for Knowledge (optional: leave empty and ContentPilot suggests them)",
                                list(topic_choices), key=f"ktopics_{sid}")

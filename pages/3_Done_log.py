@@ -8,6 +8,7 @@ from contentpilot.copilot import knowledge_service as ks
 from contentpilot.copilot import knowledge_update as ku
 from contentpilot.copilot import service
 from contentpilot.copilot.display import action_label, md
+from contentpilot.ui import open_postpilot_button
 
 load_dotenv()
 
@@ -65,6 +66,9 @@ def render(r: dict) -> None:
         if r["note"]:
             st.write(md(r["note"]))
         st.markdown(f"[Open original]({r['canonical_url']})")
+        if r["action"] == "send_postpilot":
+            with service.transaction() as _c:
+                open_postpilot_button(_c, r["source_id"], f"pp_done_{r['id']}")
         if r["undone_at"]:
             st.caption(f"Moved back to Inbox {_when(r['undone_at'])}")
         elif r["source_id"] in in_document:

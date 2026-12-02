@@ -8,6 +8,7 @@ from dotenv import load_dotenv
 from contentpilot.copilot import rules, search, service
 from contentpilot.copilot.display import fmt_date, md, status_badge, type_badge
 from contentpilot.copilot.rules import TYPE_LABELS
+from contentpilot.ui import open_postpilot_button
 
 load_dotenv()
 
@@ -99,6 +100,9 @@ for r in results:
         if r["summary"]:
             st.write(md(r["summary"]))
         st.markdown(f"[Open original]({r['canonical_url']})")
+        if r["post_type"] == "post_idea":
+            with service.transaction() as _c:
+                open_postpilot_button(_c, r["id"], f"pp_{r['id']}")
         if r["status"] != "open" and r["post_type"]:
             st.button("Move to Inbox", key=f"mv_{r['id']}", on_click=do_move_to_inbox,
                       args=(r["id"], r["display_title"]))

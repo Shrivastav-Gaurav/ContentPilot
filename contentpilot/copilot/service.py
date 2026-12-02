@@ -518,6 +518,19 @@ def postpilot_link(conn, source_id: int) -> tuple[str, bool]:
     return url, cut
 
 
+POSTPILOT_LINK_WARN = 8000   # a link longer than this may be refused by some browsers or apps
+
+
+def postpilot_link_info(conn, source_id: int) -> dict:
+    """The link plus what is in it, for the shared button and for scripts/v3_postpilot_link_check.py."""
+    url, cut = postpilot_link(conn, source_id)
+    idea, _ = postpilot_idea(conn, source_id)
+    src = postpilot_source(conn, source_id)
+    return {"url": url, "shortened": cut, "idea_chars": len(idea), "has_source_text": bool(src),
+            "source_chars": len(src["text"]) if src else 0, "has_source_url": bool(src and src["url"]),
+            "link_chars": len(url), "too_long": len(url) > POSTPILOT_LINK_WARN}
+
+
 def send_to_postpilot(conn, source_id: int, now: int | None = None) -> dict:
     """Hand a post idea to PostPilot: record 'send_postpilot' once and return the link to open.
 

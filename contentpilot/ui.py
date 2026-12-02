@@ -1,7 +1,13 @@
 """Streamlit pieces shared by several pages. Pages call these; they hold no business logic."""
 import streamlit as st
 
-from contentpilot.copilot import listing
+from contentpilot.copilot import listing, service
+
+
+def open_postpilot_button(conn, source_id: int, key: str) -> None:
+    """The one 'Open PostPilot' link button (new tab, idea and original post pre-filled). Used on the Inbox,
+    in Triage mode, in the Done log and in Search, so the link is built in exactly one place."""
+    st.link_button("Open PostPilot ↗", service.postpilot_link(conn, source_id)[0], width="stretch", key=key)
 
 _SORT_KEY, _WITHIN_KEY = "list_sort", "list_within"
 
