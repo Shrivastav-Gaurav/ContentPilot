@@ -1,13 +1,15 @@
-"""Inbox: open posts, soonest due first. Every button writes through the service layer."""
+"""Inbox: open posts, newest saved first by default. Every button writes through the service layer."""
 import time
 
 import streamlit as st
 from dotenv import load_dotenv
 
-from contentpilot.copilot import service
+from contentpilot.copilot import knowledge_service as ks
+from contentpilot.copilot import listing, service
 from contentpilot.copilot.display import action_label, due_badge, fmt_date, md, type_badge
 from contentpilot.copilot.rules import TYPE_LABELS
 from contentpilot.fetchers.base import FetchBlockedError, FetchUnavailableError
+from contentpilot.ui import sort_filter_controls
 
 load_dotenv()
 
@@ -16,15 +18,15 @@ st.title("Inbox")
 
 READ = ("Mark read", "read", None)
 DISMISS = ("Dismiss", "dismiss", None)
+KNOWLEDGE = ("Add to Knowledge", "knowledge_add", None)
 BUTTONS = {
-    "job": [("Shortlist", "shortlist", "Job shortlist"), READ, DISMISS],
-    "learning": [("File to Prep", "file_to_prep", None), READ, DISMISS],
-    "post_idea": [("Send to PostPilot", "send_postpilot", "PostPilot"),
-                  ("Save to notes file", "save_notes", None), READ, DISMISS],
-    "tool": [("Park", "park", "Parked tools"), READ, DISMISS],
+    "job": [("Shortlist", "shortlist", "Job shortlist"), KNOWLEDGE, READ, DISMISS],
+    "learning": [KNOWLEDGE, READ, DISMISS],
+    "post_idea": [("Send to PostPilot", "send_postpilot", "PostPilot"), KNOWLEDGE, READ, DISMISS],
+    "tool": [("Park", "park", "Parked tools"), KNOWLEDGE, READ, DISMISS],
 }
 # Post-idea actions that can both happen to one post.
-INDEPENDENT = {"send_postpilot", "save_notes"}
+INDEPENDENT = {"send_postpilot", "knowledge_add"}
 
 st.session_state.setdefault("acted", {})   # source_id -> list of actions done this session
 st.session_state.setdefault("flash", None)
@@ -37,11 +39,14 @@ def _flash(kind: str, text: str) -> None:
 def do_action(source_id: int, action: str, destination: str | None) -> None:
     try:
         with service.transaction() as conn:
-            if action == "save_notes":
-                if service.has_action(conn, source_id, "save_notes"):
-                    _flash("info", "Already saved to the notes file.")
-                else:
-                    service.save_to_notes(conn, source_id)
+            if action == "knowledge_add":
+                ids = {t["name"]: t["id"] for t in ks.list_topics(conn, include_unsorted=False)}
+                picked = [ids[n] for n in st.session_state.get(f"ktopics_{source_id}", []) if n in ids]
+                res = ks.add_to_knowledge(conn, source_id, picked)
+                if res["already"]:
+                    _flash("info", "Already added to Knowledge.")
+                elif res["note"]:
+                    _flash("warning", res["note"])
             elif action == "send_postpilot":
                 res = service.send_to_postpilot(conn, source_id)
                 if res["already_sent"]:
@@ -49,8 +54,6 @@ def do_action(source_id: int, action: str, destination: str | None) -> None:
                 elif res["shortened"]:
                     _flash("warning", f"Sent to PostPilot. The idea was shortened to {service.POSTPILOT_IDEA_MAX} "
                                       "characters to fit the link.")
-            elif action == "file_to_prep":
-                service.file_to_prep(conn, source_id)  # one cached Haiku call
             else:
                 service.record_action(conn, source_id, action, destination=destination)
         done_here = st.session_state.acted.setdefault(source_id, [])
@@ -78,34 +81,12 @@ def do_dismiss_decide(source_id: int) -> None:
         _flash("error", f"Could not dismiss it: {exc}")
 
 
-def do_change_topic(source_id: int, from_topic_id: int, widget_key: str, topic_ids: dict) -> None:
+def do_change_topics(source_id: int, widget_key: str, name_ids: dict) -> None:
     try:
         with service.transaction() as conn:
-            service.move_prep_notes(conn, source_id, from_topic_id, topic_ids[st.session_state[widget_key]])
+            ks.set_item_topics(conn, source_id, [name_ids[n] for n in st.session_state[widget_key]])
     except Exception as exc:
-        _flash("error", f"Could not change the topic: {exc}")
-
-
-@st.dialog("File all learning posts")
-def confirm_file_all(count: int) -> None:
-    st.write(f"File **{count}** open learning post{'s' if count != 1 else ''} into the Prep Notebook? "
-             "Each new post makes one small Haiku call (posts filed before cost nothing). "
-             "They leave the Inbox; you can move any back from the Done log.")
-    c1, c2 = st.columns(2)
-    if c1.button("File them", type="primary", width="stretch"):
-        bar = st.progress(0.0, text="Filing…")
-        with service.transaction() as conn:
-            stats = service.file_all_learning(
-                conn, on_progress=lambda i, n: bar.progress(i / n, text=f"Filed {i} of {n}"))
-        msg = f"Filed {stats['filed']} of {stats['total']} into Prep ({stats['llm_calls']} new calls, ${stats['cost_usd']:.3f})."
-        if stats["stopped_by_cap"]:
-            msg += " Stopped at today's spend cap; run it again tomorrow for the rest."
-        if stats["errors"]:
-            msg += f" {stats['errors']} failed; try those one by one."
-        _flash("warning" if stats["stopped_by_cap"] or stats["errors"] else "success", msg)
-        st.rerun()
-    if c2.button("Cancel", width="stretch"):
-        st.rerun()
+        _flash("error", f"Could not change the topics: {exc}")
 
 
 def do_move_back(source_id: int) -> None:
@@ -190,11 +171,12 @@ if decide_rows:
 
 # --- List --------------------------------------------------------------------------
 
+now = int(time.time())
+sort, within = sort_filter_controls(now)    # same two dropdowns, same place, on Inbox, Jobs and Knowledge
 FILTERS = {"All": None, "Job": "job", "Learning": "learning", "Post idea": "post_idea", "Tool": "tool"}
 choice = st.pills("Show", list(FILTERS), default="All", required=True, key="inbox_filter", label_visibility="collapsed")
 post_type = FILTERS.get(choice or "All")
 
-now = int(time.time())
 with service.transaction() as conn:
     rows = service.list_inbox(conn, now=now, post_type=post_type)
     open_ids = {r["source_id"] for r in rows}
@@ -206,12 +188,11 @@ with service.transaction() as conn:
             continue
         if sid not in open_ids and (post_type is None or post["post_type"] == post_type):
             acted_rows.append(post)
-    filed = {sid: service.prep_topics_for_source(conn, sid)
-             for sid, acts in st.session_state.acted.items() if "file_to_prep" in acts}
-    all_topics = {t["name"]: t["id"] for t in service.list_prep_topics(conn)} if filed else {}
-    learning_count = len(service.open_learning_ids(conn, now)) if post_type in (None, "learning") else 0
+    kitems = {sid: ks.get_item(conn, sid)
+              for sid, acts in st.session_state.acted.items() if "knowledge_add" in acts}
+    topic_choices = {t["name"]: t["id"] for t in ks.list_topics(conn, include_unsorted=False)}
 
-items = sorted(rows + acted_rows, key=lambda r: (r["due_at"] is None, r["due_at"] or 0))
+items = listing.apply(rows + acted_rows, sort, within, now)
 focus = st.query_params.get("post")   # link from the daily email: show that one post
 if focus and focus.isdigit():
     items = [r for r in items if r["source_id"] == int(focus)]
@@ -221,9 +202,6 @@ if focus and focus.isdigit():
         st.rerun()
 st.caption(f"{len(rows)} open" + (f" · {len(acted_rows)} handled just now" if acted_rows else ""))
 
-if learning_count and st.button(f"File all learning posts ({learning_count})"):
-    confirm_file_all(learning_count)
-
 if not items:
     st.info("Nothing waiting here. Add a link above, or run a scan.")
 
@@ -232,7 +210,9 @@ def render_row(r: dict) -> None:
     sid = r["source_id"]
     done = st.session_state.acted.get(sid, [])
     with st.container(border=True, key=f"row_{sid}"):
-        st.markdown(" ".join(b for b in (type_badge(r["post_type"]), "" if done else due_badge(r["due_at"], now)) if b))
+        tag = listing.open_tag(r, now)
+        st.markdown(" ".join(b for b in (type_badge(r["post_type"]), "" if done else due_badge(r["due_at"], now),
+                                         f":gray-badge[{tag}]" if tag and not done else "") if b))
         st.markdown(f"**{md(r['display_title'])}**")
         st.caption(f"{md(r['publisher'] or 'Unknown publisher')} · {fmt_date(r['published_at'])}")
         if r["summary"]:
@@ -243,18 +223,21 @@ def render_row(r: dict) -> None:
 
         buttons = BUTTONS.get(r["post_type"], [READ, DISMISS])
         if done:
-            topics = filed.get(sid)
-            labels = [f"Filed in Prep: {', '.join(t['name'] for t in topics)}" if a == "file_to_prep" and topics
+            item = kitems.get(sid)
+            labels = [f"Added to Knowledge: {', '.join(t['name'] for t in item['topics'])}" if a == "knowledge_add" and item
                       else action_label(a) for a in done]
             st.success(" · ".join(labels))
             if "send_postpilot" in done:
                 with service.transaction() as _c:
                     pp_url, _ = service.postpilot_link(_c, sid)
                 st.link_button("Open PostPilot ↗", pp_url, width="stretch")   # new tab; the idea is pre-filled
-            for t in topics or []:
-                key = f"{sid}_topic_{t['id']}"
-                st.selectbox("Change topic", list(all_topics), index=list(all_topics).index(t["name"]), key=key,
-                             on_change=do_change_topic, args=(sid, t["id"], key, all_topics))
+            if item:
+                if item["topics"][0]["id"] == ks.UNSORTED_ID:
+                    st.caption("Unsorted: it stays out of every export until it has a topic.")
+                key = f"kt_after_{sid}"
+                st.multiselect("Topics", list(topic_choices), key=key, disabled=item["state"] == "incorporated",
+                               default=[t["name"] for t in item["topics"] if t["id"] != ks.UNSORTED_ID],
+                               on_change=do_change_topics, args=(sid, key, topic_choices))
             # A post idea can still take the other independent action.
             extra = [b for b in buttons if b[1] in INDEPENDENT and b[1] not in done] if set(done) <= INDEPENDENT else []
             cols = st.columns(len(extra) + 1)
@@ -264,6 +247,9 @@ def render_row(r: dict) -> None:
             cols[-1].button("Move back", key=f"{sid}_back", on_click=do_move_back, args=(sid,),
                             width="stretch")
         else:
+            if any(b[1] == "knowledge_add" for b in buttons):
+                st.multiselect("Topics for Knowledge (optional: leave empty and ContentPilot suggests them)",
+                               list(topic_choices), key=f"ktopics_{sid}")
             cols = st.columns(len(buttons))
             for col, (label, action, dest) in zip(cols, buttons):
                 col.button(label, key=f"{sid}_{action}", on_click=do_action, args=(sid, action, dest),

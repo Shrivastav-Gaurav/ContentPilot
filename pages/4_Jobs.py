@@ -9,7 +9,8 @@ from datetime import date, datetime, timedelta
 import streamlit as st
 from dotenv import load_dotenv
 
-from contentpilot.copilot import service
+from contentpilot.copilot import listing, service
+from contentpilot.ui import sort_filter_controls
 from contentpilot.copilot.display import due_badge, fmt_date, md
 
 load_dotenv()
@@ -116,6 +117,12 @@ if st.session_state.jobs_flash:
     getattr(st, kind)(text.replace("$", r"\$"))  # "$0.10 … $0.25" would render as LaTeX
     st.session_state.jobs_flash = None
 
+sort, within = sort_filter_controls(now)    # same two dropdowns, same place, as the Inbox and Knowledge pages
+all_jobs = jobs
+jobs = listing.apply(jobs, sort, within, now)   # the "#" rank and "Apply this week" still come from fit scores
+if len(jobs) != len(all_jobs):
+    st.caption(f"Showing {len(jobs)} of {len(all_jobs)} jobs (saved within the chosen period).")
+
 unscored = sum(1 for j in jobs if j["fit"] is None)
 st.caption(f"{len(jobs)} job{'s' if len(jobs) != 1 else ''} published in the last 60 days or undated · "
            f"{archived} archived as too old")
@@ -124,7 +131,8 @@ if resume.ok and unscored:
               type="primary", on_click=score_all)
 
 if not jobs:
-    st.info("No open or shortlisted jobs. Job posts from your Inbox show up here.")
+    st.info("No open or shortlisted jobs. Job posts from your Inbox show up here." if not all_jobs
+            else "No jobs were saved in that period. Widen 'Saved within' to see them.")
     render_older(older)
     st.stop()
 
@@ -157,6 +165,8 @@ for j in jobs:
             badges.append(":violet-badge[Shortlisted]")
         if j["status"] == "open" and j["user_status"] != "deferred":
             badges.append(due_badge(j["due_at"], now))
+            if listing.open_tag(j, now):
+                badges.append(f":gray-badge[{listing.OPEN_TAG}]")
         st.markdown(" ".join(b for b in badges if b))
         st.markdown(f"**{j['rank']}. {md(j['role_title'] or j['display_title'])}**")
         employer = (f or {}).get("employer")

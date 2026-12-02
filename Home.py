@@ -2,7 +2,7 @@ import streamlit as st
 from dotenv import load_dotenv
 
 from contentpilot import config
-from contentpilot.copilot import service
+from contentpilot.copilot import knowledge_service, service
 from contentpilot.copilot.rules import TYPE_LABELS
 from contentpilot.fetchers.youtube_channel import is_channel_url, list_video_urls
 from contentpilot.storage import (
@@ -22,18 +22,22 @@ st.title("ContentPilot")
 
 with service.transaction() as conn:
     counts = service.home_counts(conn)
+    prep_retired = knowledge_service.prep_retired(conn)
 
-c1, c2, c3 = st.columns(3)
+c1, c2, c3, c4 = st.columns(4)
 c1.metric("Open", counts["open_total"])
 c2.metric("Overdue", counts["overdue"])
 c3.metric("Done this week", counts["done_this_week"])
+c4.metric("Pending in batch", counts["knowledge_pending"], help="Posts added to Knowledge, waiting for the next export")
 st.caption(" · ".join(f"{TYPE_LABELS[t]}: {n}" for t, n in counts["open_by_type"].items() if t in TYPE_LABELS))
 
 st.page_link("pages/1_Inbox.py", label="Inbox: sort what's waiting", icon="📥")
 st.page_link("pages/2_Search.py", label="Search everything you've saved", icon="🔎")
 st.page_link("pages/3_Done_log.py", label="Done log: what you did, and undo", icon="✅")
 st.page_link("pages/4_Jobs.py", label="Jobs: ranked by fit, with Apply packs", icon="💼")
-st.page_link("pages/5_Prep_Notebook.py", label="Prep Notebook: notes, stories, answers", icon="🎯")
+st.page_link("pages/6_Knowledge.py", label="Knowledge: the running document, export and import", icon="📚")
+if not prep_retired:
+    st.page_link("pages/5_Prep_Notebook.py", label="Prep Notebook: notes, stories, answers (retires after your first import)", icon="🎯")
 
 st.divider()
 

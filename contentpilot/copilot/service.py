@@ -364,6 +364,7 @@ def get_post(conn, source_id: int) -> dict | None:
     """One post with its triage state, for showing a row after an action."""
     row = conn.execute(
         "SELECT s.id AS source_id, s.canonical_url, s.title, s.published_at, s.source_type, s.intent, "
+        "COALESCE(s.saved_at, s.fetched_at) AS saved_ts, "
         "a.name AS publisher, ps.post_type, ps.status, ps.summary, ps.suggested_action, ps.due_at "
         "FROM sources s LEFT JOIN authors a ON a.id = s.author_id "
         "LEFT JOIN post_state ps ON ps.source_id = s.id WHERE s.id = ?",

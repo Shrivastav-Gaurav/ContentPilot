@@ -4,6 +4,7 @@ from datetime import datetime
 import streamlit as st
 from dotenv import load_dotenv
 
+from contentpilot.copilot import knowledge_service as ks
 from contentpilot.copilot import service
 from contentpilot.copilot.display import action_label, md
 
@@ -42,6 +43,8 @@ if st.session_state.done_flash:
 
 with service.transaction() as conn:
     rows = service.list_done(conn, limit=300, action=None if action == "All" else action)
+    in_document = {i["source_id"]: i["incorporated_in_rev"] for i in ks.list_items(conn, ("incorporated",))}
+    updates = [e for e in ks.list_exports(conn, 10) if e["applied_at"]]
 
 mine = [r for r in rows if not r["automatic"]]
 auto = [r for r in rows if r["automatic"]]
@@ -62,10 +65,19 @@ def render(r: dict) -> None:
         st.markdown(f"[Open original]({r['canonical_url']})")
         if r["undone_at"]:
             st.caption(f"Moved back to Inbox {_when(r['undone_at'])}")
+        elif r["source_id"] in in_document:
+            st.caption(f"In the knowledge document (revision {in_document[r['source_id']]}). It cannot be undone; "
+                       "use Restore previous on the Knowledge page to undo a whole update.")
         elif r["post_status"] and r["post_status"] != "open":
             st.button("Move back to Inbox", key=f"back_{r['id']}", on_click=do_move_back,
                       args=(r["source_id"], r["display_title"]))
 
+
+if updates:
+    with st.expander(f"Knowledge document updates ({len(updates)})"):
+        for u in updates:
+            st.write(f"{u['export_id']} imported as revision {u['applied_rev']}: {len(u['post_ids'])} post(s) "
+                     f"· {datetime.fromtimestamp(u['applied_at']):%b} {datetime.fromtimestamp(u['applied_at']).day}")
 
 st.caption(f"{len(mine)} by you · {len(auto)} automatic")
 if not mine:

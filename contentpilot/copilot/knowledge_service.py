@@ -81,7 +81,8 @@ def ensure_topics(conn, now: int | None = None) -> int:
 
 
 def list_topics(conn, include_unsorted: bool = True) -> list[dict]:
-    """Active topics (merged ones are gone) with how many pending posts each has."""
+    """Active topics (merged ones are gone) with how many pending posts each has. Seeds the list on first use."""
+    ensure_topics(conn)
     rows = conn.execute(
         "SELECT t.id, t.name, t.is_system, (SELECT COUNT(*) FROM knowledge_item_topics it "
         "JOIN knowledge_items ki ON ki.source_id = it.source_id WHERE it.topic_id = t.id AND ki.state = 'pending') "

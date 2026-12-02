@@ -8,12 +8,21 @@ from datetime import datetime
 import streamlit as st
 from dotenv import load_dotenv
 
-from contentpilot.copilot import service
+from contentpilot.copilot import knowledge_service, service
 from contentpilot.copilot.display import fmt_date, md
 
 load_dotenv()
 
 st.set_page_config(page_title="Prep Notebook — ContentPilot", page_icon="🎯")
+
+with service.transaction() as _conn:
+    _retired = knowledge_service.prep_retired(_conn)
+if _retired:
+    st.title("Prep Notebook (retired)")
+    st.info("The Prep Notebook was replaced by the Knowledge page. Your Prep notes and saved answers are still in the "
+            "database, and the posts you had filed were carried over to Knowledge.")
+    st.caption("Open Knowledge from the sidebar.")
+    st.stop()
 
 CONFIDENCE = {"high": "🟢", "medium": "🟡", "low": "🔴"}
 
